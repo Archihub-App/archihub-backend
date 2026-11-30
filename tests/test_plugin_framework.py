@@ -63,6 +63,7 @@ DELIBERATELY_ANONYMOUS_ROUTES = {
     # screen renders for anonymous visitors, and an <img> sends no token.
     "/canvasFormField/initView",
     "/canvasFormField/background",
+    "/BITSOLNature/search",
 }
 
 

@@ -47,6 +47,15 @@ class FavoriteRequest(BaseModel):
     type: FavoriteType
     id: str
     view: str | None = None
+    folders: list[str] | None = None
+
+
+class FavoriteFoldersRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    type: FavoriteType
+    id: str
+    folders: list[str] = Field(default_factory=list)
 
 
 class FavoriteListRequest(BaseModel):
@@ -54,13 +63,39 @@ class FavoriteListRequest(BaseModel):
 
     type: FavoriteType
     page: int = 0
+    folder_id: str | None = None
+    unassigned: bool = False
+
+
+class FolderCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str
+    color: str | None = None
+    description: str | None = None
+
+
+class FolderUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str | None = None
+    color: str | None = None
+    description: str | None = None
+
+
+class SnapFoldersRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    folders: list[str] = Field(default_factory=list)
 
 
 class SnapListRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    type: str
+    type: str | None = None
     page: int = 0
+    folder_id: str | None = None
+    unassigned: bool = False
 
 
 class UpdateMeRequest(BaseModel):

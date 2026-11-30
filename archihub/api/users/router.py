@@ -18,12 +18,16 @@ import logging
 from fastapi import APIRouter, Body, Depends, File, UploadFile
 from fastapi.responses import JSONResponse, Response
 
+from archihub.api.users import folders as folder_services
 from archihub.api.users import services
 from archihub.api.users.schemas import (
     NamedApiKeyRequest,
     DeleteUserRequest,
+    FavoriteFoldersRequest,
     FavoriteListRequest,
     FavoriteRequest,
+    FolderCreateRequest,
+    FolderUpdateRequest,
     ForgotPasswordRequest,
     RegisterMeRequest,
     RegisterRequest,
@@ -271,6 +275,112 @@ def get_favorites(
 ) -> JSONResponse:
     """List the caller's favourites of a given type."""
     return _respond(services.get_favorites(current_user.username, body.model_dump()))
+
+
+@router.patch(
+    "/favorites/folders",
+    responses={
+        200: {"description": "Favourite folders updated"},
+        400: {"description": "Invalid type or folder list"},
+        404: {"description": "Favourite or folder not found"},
+        **_ROLE_RESPONSES,
+    },
+)
+def set_favorite_folders(
+    body: FavoriteFoldersRequest = Body(...),
+    current_user: CurrentUser = Depends(get_current_user),
+) -> JSONResponse:
+    """Replace the folder tags on one of the caller's favourites."""
+    return _respond(services.set_favorite_folders(current_user.username, body.model_dump()))
+
+
+# ---------------------------------------------------------------------------
+# Personal folders (collections/tags for favourites and snaps)
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/folders",
+    responses={200: {"description": "The caller's personal folders"}, **_ROLE_RESPONSES},
+)
+def list_folders(
+    current_user: CurrentUser = Depends(get_current_user),
+) -> JSONResponse:
+    """List the caller's personal folders with item counts."""
+    return _respond(folder_services.list_folders(current_user.username))
+
+
+@router.post(
+    "/folders",
+    status_code=201,
+    responses={
+        201: {"description": "Folder created"},
+        400: {"description": "Invalid folder data"},
+        409: {"description": "Folder name already exists"},
+        **_ROLE_RESPONSES,
+    },
+)
+def create_folder(
+    body: FolderCreateRequest = Body(...),
+    current_user: CurrentUser = Depends(get_current_user),
+) -> JSONResponse:
+    """Create a personal folder for organising favourites and snaps."""
+    return _respond(folder_services.create_folder(current_user.username, body.model_dump()))
+
+
+@router.patch(
+    "/folders/{folder_id}",
+    responses={
+        200: {"description": "Folder updated"},
+        400: {"description": "Invalid folder data"},
+        404: {"description": "Folder not found"},
+        409: {"description": "Folder name already exists"},
+        **_ROLE_RESPONSES,
+    },
+)
+def update_folder(
+    folder_id: str,
+    body: FolderUpdateRequest = Body(...),
+    current_user: CurrentUser = Depends(get_current_user),
+) -> JSONResponse:
+    """Rename or update metadata of one of the caller's folders."""
+    return _respond(
+        folder_services.update_folder(
+            current_user.username, folder_id, body.model_dump(exclude_unset=True)
+        )
+    )
+
+
+@router.delete(
+    "/folders/{folder_id}",
+    responses={
+        200: {"description": "Folder deleted"},
+        404: {"description": "Folder not found"},
+        **_ROLE_RESPONSES,
+    },
+)
+def delete_folder(
+    folder_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+) -> JSONResponse:
+    """Delete one of the caller's folders and untag all its items."""
+    return _respond(folder_services.delete_folder(current_user.username, folder_id))
+
+
+@router.get(
+    "/folders/{folder_id}/items",
+    responses={
+        200: {"description": "Favourites and snaps in the folder"},
+        404: {"description": "Folder not found"},
+        **_ROLE_RESPONSES,
+    },
+)
+def list_folder_items(
+    folder_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+) -> JSONResponse:
+    """List all favourites and snaps tagged with one of the caller's folders."""
+    return _respond(folder_services.list_folder_items(current_user.username, folder_id))
 
 
 @router.post(

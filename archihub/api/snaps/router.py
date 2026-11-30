@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse, Response
 
 from archihub.api.records import services as record_services
 from archihub.api.snaps import render, services
+from archihub.api.users.schemas import SnapFoldersRequest
 from archihub.core.security.jwt import CurrentUser, get_current_user
 from archihub.core.responses import json_response
 
@@ -80,6 +81,23 @@ def delete(
     per-route.
     """
     return _respond(services.delete(snap_id, current_user.username))
+
+
+@router.patch(
+    "/{snap_id}/folders",
+    responses={
+        200: {"description": "Snap folders updated"},
+        400: {"description": "Invalid folder list"},
+        **_RESPONSES,
+    },
+)
+def update_folders(
+    snap_id: str,
+    body: SnapFoldersRequest = Body(...),
+    current_user: CurrentUser = Depends(get_current_user),
+) -> JSONResponse:
+    """Replace the folder tags on one of your own snaps."""
+    return _respond(services.update_folders(snap_id, current_user.username, body.model_dump()))
 
 
 @router.get(

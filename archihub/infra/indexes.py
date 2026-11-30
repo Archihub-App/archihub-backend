@@ -243,6 +243,21 @@ INDEXES: list[IndexSpec] = [
         name="ix_snaps_user_type_created",
         reason="A user's snaps of a given type, newest first - exactly the listing query.",
     ),
+    IndexSpec(
+        collection="snaps",
+        keys=[("user", ASC), ("folders", ASC), ("createdAt", DESC)],
+        name="ix_snaps_user_folders_created",
+        reason="Filtering a user's snaps by personal folder/collection, newest first.",
+    ),
+    # --------------------------------------------------------- user_folders
+    IndexSpec(
+        collection="user_folders",
+        keys=[("user", ASC), ("normalized_name", ASC)],
+        name="ix_user_folders_user_name",
+        unique=True,
+        tolerate_failure=True,
+        reason="Enforce unique folder names per user and speed up personal folder listing.",
+    ),
     # ------------------------------------------------------------- api_keys
     IndexSpec(
         collection="api_keys",

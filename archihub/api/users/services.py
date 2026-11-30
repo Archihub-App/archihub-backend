@@ -595,12 +595,86 @@ def set_favorite(username: str, body: dict) -> tuple[dict, int]:
     if collection == "resources" and target.get("status") != "published":
         return {"msg": _("Resource not published")}, 400
 
+    folders_provided = "folders" in body and body.get("folders") is not None
+    validated_folders: list[str] = []
+    if folders_provided:
+        from archihub.api.users import folders as folder_services
+
+        validated_folders, folder_err = folder_services.validate_folder_ids(
+            username, body.get("folders")
+        )
+        if folder_err is not None:
+            return folder_err
+
+    user_doc = mongo.get_record("users", {"username": username}, fields={"favorites": 1})
+    existing = next(
+        (
+            f
+            for f in ((user_doc or {}).get("favorites") or [])
+            if f.get("type") == body["type"] and f.get("id") == body["id"]
+        ),
+        None,
+    )
+    if existing is not None:
+        if folders_provided:
+            mongo.update_record_operator(
+                "users",
+                {
+                    "username": username,
+                    "favorites": {"$elemMatch": {"type": body["type"], "id": body["id"]}},
+                },
+                {"$set": {"favorites.$.folders": validated_folders}},
+            )
+        return {"msg": _("Favorite added successfully")}, 200
+
+    entry: dict = {"type": body["type"], "id": body["id"], "view": body.get("view")}
+    if folders_provided:
+        entry["folders"] = validated_folders
+
     mongo.update_record_operator(
         "users",
         {"username": username},
-        {"$addToSet": {"favorites": {"type": body["type"], "id": body["id"], "view": body.get("view")}}},
+        {"$addToSet": {"favorites": entry}},
     )
     return {"msg": _("Favorite added successfully")}, 200
+
+
+def set_favorite_folders(username: str, body: dict) -> tuple[dict, int]:
+    """Replace the folder tags on one of the caller's existing favourites."""
+    from archihub.api.users import folders as folder_services
+
+    try:
+        _favorite_collection(body.get("type"))
+    except ValueError as exc:
+        return {"msg": str(exc)}, 400
+
+    validated_folders, folder_err = folder_services.validate_folder_ids(
+        username, body.get("folders")
+    )
+    if folder_err is not None:
+        return folder_err
+
+    mongo = _mongo()
+    user_doc = mongo.get_record("users", {"username": username}, fields={"favorites": 1})
+    exists = any(
+        f.get("type") == body.get("type") and f.get("id") == body.get("id")
+        for f in ((user_doc or {}).get("favorites") or [])
+    )
+    if not exists:
+        return {"msg": _("Favorite not found")}, 404
+
+    mongo.update_record_operator(
+        "users",
+        {
+            "username": username,
+            "favorites": {"$elemMatch": {"type": body["type"], "id": body["id"]}},
+        },
+        {"$set": {"favorites.$.folders": validated_folders}},
+    )
+    return {
+        "msg": _("Favorite folders updated successfully"),
+        "folders": validated_folders,
+    }, 200
 
 
 def delete_favorite(username: str, body: dict) -> tuple[dict, int]:
@@ -633,6 +707,13 @@ def get_favorites(username: str, body: dict) -> tuple[dict | list, int]:
 
     user = mongo.get_record("users", {"username": username}, fields={"favorites": 1})
     favorites = [f for f in ((user or {}).get("favorites") or []) if f.get("type") == body["type"]]
+
+    folder_id = body.get("folder_id")
+    if folder_id:
+        favorites = [f for f in favorites if folder_id in (f.get("folders") or [])]
+    elif body.get("unassigned"):
+        favorites = [f for f in favorites if not (f.get("folders") or [])]
+
     total = len(favorites)
 
     object_ids = []
@@ -658,9 +739,11 @@ def get_favorites(username: str, body: dict) -> tuple[dict | list, int]:
         sort = [("name", 1)]
         filters = {"_id": {"$in": object_ids}}
 
+    limit = 0 if body.get("all") else PAGE_SIZE
+    skip = 0 if body.get("all") else page * PAGE_SIZE
     records = list(
         mongo.get_all_records(
-            collection, filters, limit=PAGE_SIZE, skip=page * PAGE_SIZE, fields=fields, sort=sort
+            collection, filters, limit=limit, skip=skip, fields=fields, sort=sort
         )
     )
 
@@ -673,8 +756,10 @@ def get_favorites(username: str, body: dict) -> tuple[dict | list, int]:
         # Read for the check above, not part of the answer.
         for key in ("post_type", "status", "accessRights", "parents", "user"):
             record.pop(key, None)
+        fav_entry = by_id.get(record_id) or {}
         record["id"] = record_id
-        record["view"] = (by_id.get(record_id) or {}).get("view")
+        record["view"] = fav_entry.get("view")
+        record["folders"] = list(fav_entry.get("folders") or [])
         resolved.append(record)
 
     return {"total": total, "results": resolved}, 200
@@ -929,6 +1014,11 @@ def delete_user(body: dict, current_user: str) -> tuple[dict, int]:
         api_keys.revoke_all(username)
     except Exception:
         logger.error("Could not revoke API keys for a deleted account", exc_info=True)
+
+    try:
+        mongo.delete_records("user_folders", {"user": username})
+    except Exception:
+        logger.error("Could not delete personal folders for a deleted account", exc_info=True)
 
     _register_log(current_user, "user_delete", {"user": username})
     return {"msg": _("User deleted successfully")}, 200

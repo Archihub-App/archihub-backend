@@ -69,6 +69,7 @@ _CATEGORY_BY_KEY = {
     "list_create": CATALOGING, "list_update": CATALOGING, "list_delete": CATALOGING,
     "view_create": CATALOGING, "view_update": CATALOGING, "view_delete": CATALOGING,
     "snap_create": CATALOGING, "snap_delete": CATALOGING,
+    "folder_create": CATALOGING, "folder_update": CATALOGING, "folder_delete": CATALOGING,
     "usertask_create": CATALOGING, "usertask_update": CATALOGING, "usertask_delete": CATALOGING,
     "search": CATALOGING,
 
@@ -119,7 +120,7 @@ EDITOR_CATEGORIES = (CATALOGING, PROCESSING)
 _LEVELS = {
     "resource_delete": "warning", "record_delete": "warning", "type_delete": "warning",
     "form_delete": "warning", "list_delete": "warning", "view_delete": "warning",
-    "snap_delete": "warning", "user_delete": "warning", "api_key_revoke": "warning",
+    "snap_delete": "warning", "folder_delete": "warning", "user_delete": "warning", "api_key_revoke": "warning",
     "task_cancel": "warning", "llm_provider_delete": "warning", "ai_skill_delete": "warning",
     "system_restart": "warning", "cache_clear": "warning", "generated_files_delete": "warning",
     "role_mappings_update": "warning",
@@ -271,6 +272,9 @@ _DESCRIPTIONS = {
     "view_delete": "%(user)s deleted a view",
     "snap_create": "%(user)s saved a fragment",
     "snap_delete": "%(user)s deleted a fragment",
+    "folder_create": "%(user)s created a personal folder",
+    "folder_update": "%(user)s updated a personal folder",
+    "folder_delete": "%(user)s deleted a personal folder",
     "search": "%(user)s searched the archive",
     "user_login": "%(user)s signed in",
     "system_update": "%(user)s changed the system settings",
