@@ -67,6 +67,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _migrate_authorisation_vocabularies_safely()
     _sync_list_form_usage_safely()
     _migrate_task_statuses_safely()
+    _backfill_user_profile_fields_safely()
 
     yield
 
@@ -272,6 +273,25 @@ def _migrate_task_statuses_safely() -> None:
             logger.info("Moved %d review tasks from 'rejected' to 'pending'", moved)
     except Exception:
         logger.warning("Review task status migration deferred; continuing startup", exc_info=True)
+
+
+def _backfill_user_profile_fields_safely() -> None:
+    """Backfill user resource/file counters and password change dates on startup/upgrade.
+
+    Idempotent and non-fatal: if MongoDB is unseeded or temporarily unreachable,
+    it logs and continues.
+    """
+    try:
+        from archihub.api.users.services import backfill_user_stats_and_password_dates
+
+        result = backfill_user_stats_and_password_dates()
+        if result.get("updated"):
+            logger.info(
+                "Backfilled profile counters/password dates for %d user(s)",
+                result["updated"],
+            )
+    except Exception:
+        logger.warning("User profile backfill deferred; continuing startup", exc_info=True)
 
 
 def _check_plugin_readiness() -> None:

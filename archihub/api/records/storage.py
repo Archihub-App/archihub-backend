@@ -230,12 +230,16 @@ def _insert(
         "parents": list(resource.get("parents") or []),
         "status": STATUS_UPLOADED,
         "favCount": 0,
+        "createdBy": user or "system",
+        "createdAt": _now(),
         "updatedBy": user or "system",
         "updatedAt": _now(),
     }
 
     inserted = _mongo().insert_record(COLLECTION, record)
     record_id = str(inserted.inserted_id)
+
+    _adjust_user_files_count(user, 1)
 
     _audit(user, "record_create", {
         "record": {
@@ -293,6 +297,8 @@ def create_standalone_record(
 
     inserted = mongo.insert_record(COLLECTION, record)
     record_id = str(inserted.inserted_id)
+
+    _adjust_user_files_count(user, 1)
 
     _audit(user, "record_create", {
         "record": {
@@ -394,6 +400,8 @@ def _add_parent(record: dict, resource_id: str, resource: dict, user: str | None
         update["status"] = STATUS_PROCESSED if derived else STATUS_UPLOADED
 
     _mongo().update_record(COLLECTION, {"_id": record["_id"]}, update)
+    if record.get("status") == STATUS_DELETED:
+        _adjust_user_files_count(record.get("createdBy") or user, 1)
 
     _audit(user, "record_update", {"record": str(record["_id"])})
     _call_hook("record_update_parent", {**update, "_id": str(record["_id"])})
@@ -443,7 +451,9 @@ def detach_from_parent(record_id: str, parent_id: str, user: str | None) -> bool
     except Exception:
         return False
 
-    record = _mongo().get_record(COLLECTION, {"_id": object_id}, fields={"parent": 1, "status": 1})
+    record = _mongo().get_record(
+        COLLECTION, {"_id": object_id}, fields={"parent": 1, "status": 1, "createdBy": 1}
+    )
     if not record:
         return False
 
@@ -454,10 +464,13 @@ def detach_from_parent(record_id: str, parent_id: str, user: str | None) -> bool
     ]
 
     update = {"parent": remaining, "updatedAt": _now(), "updatedBy": user or "system"}
+    retiring = not remaining and record.get("status") != STATUS_DELETED
     if not remaining:
         update["status"] = STATUS_DELETED
 
     _mongo().update_record(COLLECTION, {"_id": object_id}, update)
+    if retiring:
+        _adjust_user_files_count(record.get("createdBy"), -1)
     _call_hook("record_update_parent", {**update, "_id": record_id})
     return True
 
@@ -465,6 +478,14 @@ def detach_from_parent(record_id: str, parent_id: str, user: str | None) -> bool
 # ---------------------------------------------------------------------------
 # Shared
 # ---------------------------------------------------------------------------
+
+
+def _adjust_user_files_count(username: str | None, delta: int) -> None:
+    if not username or not delta:
+        return
+    from archihub.api.users.services import adjust_user_counters
+
+    adjust_user_counters(username, files_delta=delta)
 
 
 def _audit(user: str | None, action: str, details: dict) -> None:
@@ -635,6 +656,7 @@ def promote_temporary_records(
         }
 
         mongo.update_record(COLLECTION, {"_id": object_id}, update)
+        _adjust_user_files_count(record.get("createdBy") or user, 1)
 
         _audit(user, "record_create", {
             "record": {

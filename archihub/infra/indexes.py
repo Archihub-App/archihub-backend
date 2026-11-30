@@ -201,6 +201,12 @@ INDEXES: list[IndexSpec] = [
             "with hundreds of thousands of files."
         ),
     ),
+    IndexSpec(
+        collection="records",
+        keys=[("createdBy", ASC), ("status", ASC), ("temporary", ASC)],
+        name="ix_records_createdBy_status",
+        reason="User profile file counters and startup/upgrade backfill.",
+    ),
     # ----------------------------------------------------------------- logs
     IndexSpec(
         collection="logs",

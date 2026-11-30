@@ -155,6 +155,7 @@ def register_user(
         else ""
     )
 
+    now = utcnow()
     record = {
         "username": body.get("username"),
         "name": body.get("name"),
@@ -163,7 +164,10 @@ def register_user(
         "accessRights": rights,
         "loginType": body.get("loginType", "local"),
         "verified": body.get("verified", True),
-        "createdAt": utcnow(),
+        "createdAt": now,
+        "passwordChangedAt": now,
+        "resources_count": 0,
+        "files_count": 0,
     }
     mongo.insert_record("users", record)
     logger.info("Created account %s", record["username"])
@@ -431,26 +435,196 @@ def display_name(first: str, last: str) -> str:
     return " ".join(part for part in (first.strip(), last.strip()) if part)
 
 
-def profile_stats(username: str) -> dict:
-    """What this account has catalogued.
+def _non_negative_int(value) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return max(0, value)
+    return None
 
-    Two questions over one index (`createdBy`, `status`, `post_type`): how much
-    they have made, and how many content types they have worked in. Both are
-    bounded by that index, because this is read on every profile load.
+
+def adjust_user_counters(
+    username: str | None, *, resources_delta: int = 0, files_delta: int = 0
+) -> None:
+    """Increment or decrement stored activity counters for ``username``.
+
+    Best-effort: a counter update failure must never abort a resource or file
+    write, and counters are clamped so they never drop below zero.
     """
-    filters = {"createdBy": username, "status": _NOT_DELETED}
+    if not username or (not resources_delta and not files_delta):
+        return
+
     try:
         mongo = _mongo()
+        inc: dict[str, int] = {}
+        if resources_delta:
+            inc["resources_count"] = resources_delta
+        if files_delta:
+            inc["files_count"] = files_delta
+        mongo.update_record_operator("users", {"username": username}, {"$inc": inc})
+
+        if resources_delta < 0:
+            mongo.update_records(
+                "users",
+                {"username": username, "resources_count": {"$lt": 0}},
+                {"resources_count": 0},
+            )
+        if files_delta < 0:
+            mongo.update_records(
+                "users",
+                {"username": username, "files_count": {"$lt": 0}},
+                {"files_count": 0},
+            )
+    except Exception:
+        logger.warning(
+            "Could not adjust user counters for %s (resources=%+d, files=%+d)",
+            username,
+            resources_delta,
+            files_delta,
+            exc_info=True,
+        )
+
+
+def _latest_password_change_date(mongo, username: str):
+    """Return the most recent password-change audit timestamp for ``username``, if any."""
+    try:
+        rows = list(
+            mongo.get_all_records(
+                "logs",
+                {
+                    "user": username,
+                    "action": {"$in": ["USER_PASSWORD_CHANGE", "user_password_change"]},
+                },
+                limit=1,
+                sort=[("date", -1)],
+                fields={"date": 1},
+            )
+        )
+    except Exception:
+        return None
+    if not rows:
+        return None
+    return rows[0].get("date")
+
+
+def backfill_user_stats_and_password_dates(*, force: bool = False) -> dict[str, int]:
+    """Backfill ``resources_count``, ``files_count`` and ``passwordChangedAt`` on users.
+
+    Runs automatically on startup (and whenever ArchiHUB is upgraded to a new
+    version) so existing accounts get accurate counters and password dates
+    retroactively without manual intervention.
+    """
+    from archihub import __version__
+
+    mongo = _mongo()
+    migration_name = "user_profile_counters_migration"
+
+    if not force:
+        marker = mongo.get_record("system", {"name": migration_name}, fields={"version": 1})
+        missing_fields = mongo.count(
+            "users",
+            {
+                "$or": [
+                    {"resources_count": {"$exists": False}},
+                    {"files_count": {"$exists": False}},
+                    {"passwordChangedAt": {"$exists": False}},
+                ]
+            },
+        )
+        if (marker or {}).get("version") == __version__ and missing_fields == 0:
+            return {"updated": 0}
+
+    users = list(
+        mongo.get_all_records(
+            "users",
+            {},
+            fields={
+                "username": 1,
+                "createdAt": 1,
+                "passwordChangedAt": 1,
+                "resources_count": 1,
+                "files_count": 1,
+            },
+        )
+    )
+
+    updated = 0
+    for user in users:
+        username = user.get("username")
+        if not username:
+            continue
+
+        resources_count = mongo.count(
+            "resources", {"createdBy": username, "status": _NOT_DELETED}
+        )
+        files_count = mongo.count(
+            "records",
+            {"createdBy": username, "status": _NOT_DELETED, "temporary": {"$ne": True}},
+        )
+
+        patch: dict = {}
+        if user.get("resources_count") != resources_count:
+            patch["resources_count"] = resources_count
+        if user.get("files_count") != files_count:
+            patch["files_count"] = files_count
+
+        if not user.get("passwordChangedAt"):
+            pwd_date = _latest_password_change_date(mongo, username) or user.get("createdAt")
+            if pwd_date is not None:
+                patch["passwordChangedAt"] = pwd_date
+
+        if patch:
+            mongo.update_record("users", {"_id": user["_id"]}, patch)
+            updated += 1
+
+    mongo.upsert_record(
+        "system",
+        {"name": migration_name},
+        {"name": migration_name, "version": __version__, "updatedAt": utcnow()},
+    )
+    return {"updated": updated}
+
+
+def profile_stats(username: str, user: dict | None = None) -> dict:
+    """What this account has catalogued: resources and uploaded files.
+
+    Prefers the stored counters on the ``users`` document (kept in sync on
+    resource/file writes and backfilled on startup/upgrade), falling back to
+    indexed counts on ``resources`` and ``records`` when an account predates them.
+    """
+    if user is not None:
+        res_count = _non_negative_int(user.get("resources_count"))
+        files_count = _non_negative_int(user.get("files_count"))
+        if res_count is not None and files_count is not None:
+            return {"resources_count": res_count, "files_count": files_count}
+
+    try:
+        mongo = _mongo()
+        if user is None:
+            stored_user = mongo.get_record(
+                "users",
+                {"username": username},
+                fields={"resources_count": 1, "files_count": 1},
+            )
+            if stored_user:
+                res_count = _non_negative_int(stored_user.get("resources_count"))
+                files_count = _non_negative_int(stored_user.get("files_count"))
+                if res_count is not None and files_count is not None:
+                    return {"resources_count": res_count, "files_count": files_count}
+
         return {
-            "records_created": mongo.count("resources", filters),
-            "collections_count": len(mongo.distinct("resources", "post_type", filters)),
+            "resources_count": mongo.count(
+                "resources", {"createdBy": username, "status": _NOT_DELETED}
+            ),
+            "files_count": mongo.count(
+                "records",
+                {"createdBy": username, "status": _NOT_DELETED, "temporary": {"$ne": True}},
+            ),
         }
     except Exception:
         # A profile that cannot be opened is worse than one whose counters read
         # zero, and these are the only part of it that queries another
         # collection at all.
         logger.warning("Could not read the profile counters for %s", username, exc_info=True)
-        return {"records_created": 0, "collections_count": 0}
+        return {"resources_count": 0, "files_count": 0}
 
 
 def present_profile(user: dict) -> dict:
@@ -480,6 +654,13 @@ def present_profile(user: dict) -> dict:
         user["created_at"] = isoformat_utc(created)
     else:
         user["created_at"] = created
+
+    password_changed = user.pop("passwordChangedAt", None) or created
+    if isinstance(password_changed, datetime.datetime):
+        user["password_changed_at"] = isoformat_utc(password_changed)
+    else:
+        user["password_changed_at"] = password_changed
+
     return user
 
 
@@ -516,7 +697,10 @@ def get_profile(username: str, *, with_stats: bool = False) -> tuple[dict, int]:
 
     present_profile(user)
     if with_stats:
-        user["stats"] = profile_stats(username)
+        stats = profile_stats(username, user=user)
+        user["stats"] = stats
+        user["resources_count"] = stats["resources_count"]
+        user["files_count"] = stats["files_count"]
 
     # `{"$oid": ...}`, not a bare string, like every other endpoint.
     return serialise(user), 200
@@ -940,7 +1124,9 @@ def reset_password(body: dict) -> tuple[dict, int]:
     # Conditioned on the password the link was issued for: of two requests
     # racing with the same link, only the first finds it still in place.
     result = mongo.update_record(
-        "users", {"username": claims["sub"], "password": user.get("password")}, {"password": hashed}
+        "users",
+        {"username": claims["sub"], "password": user.get("password")},
+        {"password": hashed, "passwordChangedAt": utcnow()},
     )
     if not getattr(result, "modified_count", 0):
         return invalid
@@ -1087,6 +1273,7 @@ def update_me(body: dict, current_user: str) -> tuple[dict, int]:
         update["password"] = _bcrypt.hashpw(
             new_password.encode("utf-8"), _bcrypt.gensalt()
         ).decode("utf-8")
+        update["passwordChangedAt"] = utcnow()
 
     if not update:
         return {"msg": _("No changes were made")}, 400

@@ -34,37 +34,102 @@ from archihub.core.files import UnsupportedFile, UploadTooLarge
 
 
 class FakeMongo:
-    def __init__(self, user: dict | None = None, resources: list | None = None):
+    def __init__(
+        self,
+        user: dict | None = None,
+        resources: list | None = None,
+        records: list | None = None,
+    ):
         self.user = user
+        self.users: list[dict] = []
         self.resources = resources or []
+        self.records = records or []
+        self.logs: list[dict] = []
+        self.system: list[dict] = []
         self.updates: list[tuple] = []
         self.fail_update = False
 
     def get_record(self, collection, filters, fields=None):
+        if collection == "system":
+            name = (filters or {}).get("name")
+            for doc in self.system:
+                if doc.get("name") == name:
+                    return doc
+            return None
         return self.user
+
+    def get_all_records(self, collection, filters=None, limit=0, skip=0, sort=None, fields=None):
+        if collection == "users":
+            return list(self.users)
+        if collection == "logs":
+            username = (filters or {}).get("user")
+            rows = [r for r in self.logs if r.get("user") == username]
+            rows.sort(key=lambda r: r.get("date") or datetime.datetime.min, reverse=True)
+            return rows[:limit] if limit else rows
+        return []
 
     def update_record(self, collection, filters, update):
         if self.fail_update:
             raise RuntimeError("mongo is down")
         self.updates.append((collection, filters, update))
-        (self.user or {}).update(update)
+        if collection == "users" and self.users and "_id" in (filters or {}):
+            for u in self.users:
+                if u.get("_id") == filters["_id"]:
+                    u.update(update)
+        elif self.user is not None:
+            self.user.update(update)
 
-    def _matching(self, filters):
+    def update_record_operator(self, collection, filters, operator, **kwargs):
+        if collection == "users" and self.user is not None:
+            for field, delta in (operator.get("$inc") or {}).items():
+                self.user[field] = (self.user.get(field) or 0) + delta
+
+    def update_records(self, collection, filters, update_fields):
+        if collection == "users" and self.user is not None:
+            for field, cond in (filters or {}).items():
+                if isinstance(cond, dict) and "$lt" in cond:
+                    if (self.user.get(field) or 0) < cond["$lt"]:
+                        self.user.update(update_fields)
+
+    def upsert_record(self, collection, filters, update_model):
+        if collection == "system":
+            name = (filters or {}).get("name")
+            for doc in self.system:
+                if doc.get("name") == name:
+                    doc.update(update_model)
+                    return
+            self.system.append(dict(update_model))
+
+    def _matching(self, collection, filters):
+        source = self.records if collection == "records" else self.resources
         rows = []
-        for row in self.resources:
+        for row in source:
             if row.get("createdBy") != filters.get("createdBy"):
                 continue
             status = filters.get("status")
             if isinstance(status, dict) and "$ne" in status and row.get("status") == status["$ne"]:
                 continue
+            temp = filters.get("temporary")
+            if isinstance(temp, dict) and "$ne" in temp and row.get("temporary") == temp["$ne"]:
+                continue
             rows.append(row)
         return rows
 
     def count(self, collection, filters=None):
-        return len(self._matching(filters or {}))
+        if collection == "users":
+            missing = 0
+            for u in self.users:
+                if (
+                    "resources_count" not in u
+                    or "files_count" not in u
+                    or "passwordChangedAt" not in u
+                ):
+                    missing += 1
+            return missing
+        return len(self._matching(collection, filters or {}))
 
     def distinct(self, collection, field, filters=None):
-        return sorted({row.get(field) for row in self._matching(filters or {})})
+        return sorted({row.get(field) for row in self._matching(collection, filters or {})})
 
 
 @pytest.fixture
@@ -157,10 +222,16 @@ def test_stats_are_absent_unless_asked_for(mongo):
 def test_stats_are_present_when_asked_for(mongo):
     mongo.user = {"_id": "1", "username": "alice"}
     mongo.resources = [{"createdBy": "alice", "status": "published", "post_type": "fonds"}]
+    mongo.records = [
+        {"createdBy": "alice", "status": "uploaded", "temporary": False},
+        {"createdBy": "alice", "status": "processed"},
+    ]
 
     payload, _status = services.get_profile("alice", with_stats=True)
 
-    assert payload["stats"] == {"records_created": 1, "collections_count": 1}
+    assert payload["stats"] == {"resources_count": 1, "files_count": 2}
+    assert payload["resources_count"] == 1
+    assert payload["files_count"] == 2
 
 
 # ---------------------------------------------------------------------------
@@ -173,8 +244,12 @@ def test_the_counters_count_only_this_account(mongo):
         {"createdBy": "alice", "status": "published", "post_type": "fonds"},
         {"createdBy": "bob", "status": "published", "post_type": "series"},
     ]
+    mongo.records = [
+        {"createdBy": "alice", "status": "uploaded"},
+        {"createdBy": "bob", "status": "uploaded"},
+    ]
 
-    assert services.profile_stats("alice") == {"records_created": 1, "collections_count": 1}
+    assert services.profile_stats("alice") == {"resources_count": 1, "files_count": 1}
 
 
 def test_the_recycle_bin_does_not_count(mongo):
@@ -183,18 +258,21 @@ def test_the_recycle_bin_does_not_count(mongo):
         {"createdBy": "alice", "status": "published", "post_type": "fonds"},
         {"createdBy": "alice", "status": "deleted", "post_type": "series"},
     ]
-
-    assert services.profile_stats("alice") == {"records_created": 1, "collections_count": 1}
-
-
-def test_collections_are_counted_once_each(mongo):
-    mongo.resources = [
-        {"createdBy": "alice", "status": "published", "post_type": "fonds"},
-        {"createdBy": "alice", "status": "published", "post_type": "fonds"},
-        {"createdBy": "alice", "status": "draft", "post_type": "series"},
+    mongo.records = [
+        {"createdBy": "alice", "status": "uploaded"},
+        {"createdBy": "alice", "status": "deleted"},
+        {"createdBy": "alice", "status": "temporary", "temporary": True},
     ]
 
-    assert services.profile_stats("alice") == {"records_created": 3, "collections_count": 2}
+    assert services.profile_stats("alice") == {"resources_count": 1, "files_count": 1}
+
+
+def test_stored_counters_on_user_are_used_directly(mongo):
+    mongo.user = {"_id": "1", "username": "alice", "resources_count": 6, "files_count": 2}
+
+    payload, _status = services.get_profile("alice", with_stats=True)
+
+    assert payload["stats"] == {"resources_count": 6, "files_count": 2}
 
 
 def test_counters_that_cannot_be_read_do_not_take_the_profile_with_them(monkeypatch):
@@ -203,6 +281,9 @@ def test_counters_that_cannot_be_read_do_not_take_the_profile_with_them(monkeypa
     A profile that will not open is worse than one whose counters read zero.
     """
     class Broken:
+        def get_record(self, *args, **kwargs):
+            raise RuntimeError("users is unreachable")
+
         def count(self, *args, **kwargs):
             raise RuntimeError("resources is unreachable")
 
@@ -211,7 +292,81 @@ def test_counters_that_cannot_be_read_do_not_take_the_profile_with_them(monkeypa
 
     monkeypatch.setattr(services, "_mongo", lambda: Broken())
 
-    assert services.profile_stats("alice") == {"records_created": 0, "collections_count": 0}
+    assert services.profile_stats("alice") == {"resources_count": 0, "files_count": 0}
+
+
+# ---------------------------------------------------------------------------
+# Password change date & retroactive backfill
+# ---------------------------------------------------------------------------
+
+
+def test_password_changed_at_is_returned_and_falls_back_to_created_at(mongo):
+    created = datetime.datetime(2024, 3, 15, 10, 30)
+    changed = datetime.datetime(2025, 1, 20, 14, 0)
+
+    mongo.user = {"_id": "1", "username": "alice", "createdAt": created}
+    payload, _ = services.get_profile("alice")
+    assert payload["password_changed_at"] == "2024-03-15T10:30:00+00:00"
+
+    mongo.user = {
+        "_id": "1",
+        "username": "alice",
+        "createdAt": created,
+        "passwordChangedAt": changed,
+    }
+    payload, _ = services.get_profile("alice")
+    assert payload["password_changed_at"] == "2025-01-20T14:00:00+00:00"
+    assert "passwordChangedAt" not in payload
+
+
+def test_adjust_user_counters_increments_and_clamps_at_zero(mongo):
+    mongo.user = {"_id": "1", "username": "alice", "resources_count": 1, "files_count": 0}
+
+    services.adjust_user_counters("alice", resources_delta=2, files_delta=3)
+    assert mongo.user["resources_count"] == 3
+    assert mongo.user["files_count"] == 3
+
+    services.adjust_user_counters("alice", files_delta=-5)
+    assert mongo.user["files_count"] == 0
+
+
+def test_backfill_populates_counters_and_password_dates_retroactively(mongo):
+    created_alice = datetime.datetime(2024, 1, 1, 9, 0)
+    created_bob = datetime.datetime(2024, 2, 1, 9, 0)
+    pwd_log_date = datetime.datetime(2024, 6, 10, 12, 0)
+
+    mongo.users = [
+        {"_id": "u1", "username": "alice", "createdAt": created_alice},
+        {"_id": "u2", "username": "bob", "createdAt": created_bob},
+    ]
+    mongo.resources = [
+        {"createdBy": "alice", "status": "published"},
+        {"createdBy": "alice", "status": "deleted"},
+        {"createdBy": "bob", "status": "draft"},
+    ]
+    mongo.records = [
+        {"createdBy": "alice", "status": "uploaded", "temporary": False},
+        {"createdBy": "alice", "status": "processed"},
+        {"createdBy": "alice", "status": "temporary", "temporary": True},
+    ]
+    mongo.logs = [
+        {"user": "alice", "action": "USER_PASSWORD_CHANGE", "date": pwd_log_date},
+    ]
+
+    result = services.backfill_user_stats_and_password_dates()
+    assert result == {"updated": 2}
+
+    alice, bob = mongo.users
+    assert alice["resources_count"] == 1
+    assert alice["files_count"] == 2
+    assert alice["passwordChangedAt"] == pwd_log_date
+
+    assert bob["resources_count"] == 1
+    assert bob["files_count"] == 0
+    assert bob["passwordChangedAt"] == created_bob
+
+    # Second run on the same version is a no-op
+    assert services.backfill_user_stats_and_password_dates() == {"updated": 0}
 
 
 # ---------------------------------------------------------------------------

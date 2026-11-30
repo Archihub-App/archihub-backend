@@ -239,6 +239,7 @@ def create(body: dict, user: str, incoming_files=None) -> tuple[dict, int]:
     # original ran it before there was one.
     _sync_reciprocal_relations(resource_id, payload, metadata, before={})
 
+    _adjust_user_resources_count(user, 1)
     _audit(user, "resource_create", {"resource": {**payload, "_id": resource_id}})
     _call_hook("resource_create", {**payload, "_id": resource_id})
 
@@ -628,12 +629,23 @@ def _load_all_modifiable(ids, user: str, is_admin: bool):
     return resolved, None
 
 
+def _adjust_user_resources_count(username: str | None, delta: int) -> None:
+    if not username or not delta:
+        return
+    from archihub.api.users.services import adjust_user_counters
+
+    adjust_user_counters(username, resources_delta=delta)
+
+
 def _mark_deleted(resource_id: str, user: str) -> None:
+    existing = _load(resource_id)
     _mongo().update_record(
         COLLECTION,
         {"_id": _to_object_id(resource_id)},
         {"status": STATUS_DELETED, "updatedAt": _now(), "updatedBy": user or "system"},
     )
+    if existing and existing.get("status") != STATUS_DELETED:
+        _adjust_user_resources_count(existing.get("createdBy"), -1)
 
 
 def _cascade_delete(resource_id: str, user: str) -> None:
@@ -710,6 +722,8 @@ def _restore_one(resource_id: str, resource: dict, user: str) -> None:
         {"_id": _to_object_id(resource_id)},
         {"status": STATUS_DRAFT, "updatedAt": _now(), "updatedBy": user or "system"},
     )
+    if resource.get("status") == STATUS_DELETED:
+        _adjust_user_resources_count(resource.get("createdBy"), 1)
 
     _restore_records_of(resource, user)
     _call_hook("resource_restore", {"_id": resource_id, "post_type": resource.get("post_type")})
