@@ -143,6 +143,11 @@ class MongoClientWrapper:
         _invalidate(collection)
         return result
 
+    def update_records_operator(self, collection: str, filters: dict, operator: dict, **kwargs):
+        result = self.db[collection].update_many(filters, operator, **kwargs)
+        _invalidate(collection)
+        return result
+
     def increment_record(self, collection: str, filters: dict, field: str, value: int):
         result = self.db[collection].update_one(filters, {"$inc": {field: value}})
         _invalidate(collection)

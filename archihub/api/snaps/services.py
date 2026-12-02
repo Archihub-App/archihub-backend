@@ -168,12 +168,24 @@ def create(user: str, body: dict) -> tuple[dict, int]:
     if not _source_matches(record, snap_type):
         return {"msg": _("Unsupported snap type")}, 400
 
+    folders: list[str] = []
+    if body.get("folders") is not None:
+        from archihub.api.users import folders as folder_services
+
+        validated_folders, folder_err = folder_services.validate_folder_ids(
+            user, body.get("folders")
+        )
+        if folder_err is not None:
+            return folder_err
+        folders = validated_folders
+
     snap = {
         "user": user,
         "record_id": record_id,
         "record_name": record.get("displayName") or record.get("name"),
         "type": snap_type,
         "data": data,
+        "folders": folders,
         "createdAt": _now(),
     }
     inserted = _mongo().insert_record(COLLECTION, snap)
@@ -236,6 +248,27 @@ def delete(snap_id: str, user: str) -> tuple[dict, int]:
     return {"msg": _("Snap deleted successfully")}, 200
 
 
+def update_folders(snap_id: str, user: str, body: dict) -> tuple[dict, int]:
+    """Replace the folder tags on one of the caller's own snaps."""
+    snap, error = load_own(snap_id, user)
+    if error is not None:
+        return error
+
+    from archihub.api.users import folders as folder_services
+
+    validated_folders, folder_err = folder_services.validate_folder_ids(
+        user, body.get("folders")
+    )
+    if folder_err is not None:
+        return folder_err
+
+    _mongo().update_record(COLLECTION, {"_id": snap["_id"]}, {"folders": validated_folders})
+    return {
+        "msg": _("Snap folders updated successfully"),
+        "folders": validated_folders,
+    }, 200
+
+
 def list_for_user(user: str, body: dict) -> tuple[dict, int]:
     """One page of a user's snaps of a given kind.
 
@@ -243,14 +276,29 @@ def list_for_user(user: str, body: dict) -> tuple[dict, int]:
     listing shows names, and rendering needs the source file anyway.
     """
     snap_type = body.get("type")
-    if snap_type not in SNAP_TYPES:
+    folder_id = body.get("folder_id")
+    if snap_type is not None:
+        if snap_type not in SNAP_TYPES:
+            return {"msg": _("Unsupported snap type")}, 400
+    elif not folder_id:
         return {"msg": _("Unsupported snap type")}, 400
 
     page = body.get("page") or 0
     if isinstance(page, bool) or not isinstance(page, int) or page < 0:
         page = 0
 
-    filters = {"user": user, "type": snap_type}
+    filters: dict = {"user": user}
+    if snap_type is not None:
+        filters["type"] = snap_type
+    if folder_id:
+        filters["folders"] = folder_id
+    elif body.get("unassigned"):
+        filters["$or"] = [{"folders": {"$exists": False}}, {"folders": []}]
+
+    use_all = bool(body.get("all"))
+    limit = 0 if use_all else PAGE_SIZE
+    skip = 0 if use_all else page * PAGE_SIZE
+
     mongo = _mongo()
     snaps = list(
         mongo.get_all_records(
@@ -258,13 +306,14 @@ def list_for_user(user: str, body: dict) -> tuple[dict, int]:
             filters,
             fields={"data": 0},
             sort=[("createdAt", -1)],
-            limit=PAGE_SIZE,
-            skip=page * PAGE_SIZE,
+            limit=limit,
+            skip=skip,
         )
     )
 
     for snap in snaps:
         snap["_id"] = str(snap["_id"])
+        snap["folders"] = list(snap.get("folders") or [])
 
     return parse_result({"results": snaps, "total": mongo.count(COLLECTION, filters)}), 200
 

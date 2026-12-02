@@ -201,6 +201,12 @@ INDEXES: list[IndexSpec] = [
             "with hundreds of thousands of files."
         ),
     ),
+    IndexSpec(
+        collection="records",
+        keys=[("createdBy", ASC), ("status", ASC), ("temporary", ASC)],
+        name="ix_records_createdBy_status",
+        reason="User profile file counters and startup/upgrade backfill.",
+    ),
     # ----------------------------------------------------------------- logs
     IndexSpec(
         collection="logs",
@@ -242,6 +248,21 @@ INDEXES: list[IndexSpec] = [
         keys=[("user", ASC), ("type", ASC), ("createdAt", DESC)],
         name="ix_snaps_user_type_created",
         reason="A user's snaps of a given type, newest first - exactly the listing query.",
+    ),
+    IndexSpec(
+        collection="snaps",
+        keys=[("user", ASC), ("folders", ASC), ("createdAt", DESC)],
+        name="ix_snaps_user_folders_created",
+        reason="Filtering a user's snaps by personal folder/collection, newest first.",
+    ),
+    # --------------------------------------------------------- user_folders
+    IndexSpec(
+        collection="user_folders",
+        keys=[("user", ASC), ("normalized_name", ASC)],
+        name="ix_user_folders_user_name",
+        unique=True,
+        tolerate_failure=True,
+        reason="Enforce unique folder names per user and speed up personal folder listing.",
     ),
     # ------------------------------------------------------------- api_keys
     IndexSpec(
@@ -329,6 +350,19 @@ INDEXES: list[IndexSpec] = [
             "optionally under one parent, sorted by level then name. Equality "
             "then sort, so the same index serves the level-only query too."
         ),
+    ),
+    # ---------------------------------------------- usertask_notifications
+    IndexSpec(
+        collection="usertask_notifications",
+        keys=[("user", ASC), ("active", ASC), ("createdAt", DESC)],
+        name="ix_usertask_notifications_user_active_createdAt",
+        reason="Fetches a user's active review-task notifications newest first.",
+    ),
+    IndexSpec(
+        collection="usertask_notifications",
+        keys=[("taskId", ASC)],
+        name="ix_usertask_notifications_taskId",
+        reason="Cleans up or deactivates notifications belonging to a specific review task.",
     ),
 ]
 
