@@ -77,6 +77,7 @@ def visible_record(monkeypatch):
         "_id": ObjectId(RECORD_ID),
         "name": "scan.pdf",
         "displayName": "A scanned folio",
+        "mime": "application/pdf",
         "processing": {"fileProcessing": {"type": "document", "path": "2024/03/doc"}},
     }
     monkeypatch.setattr(
@@ -139,10 +140,11 @@ def test_the_record_name_comes_from_the_loaded_record(mongo, visible_record):
     """And so cannot be supplied by the caller."""
     payload, status = services.create("alice", {
         "record_id": RECORD_ID, "type": "document", "data": box(),
-        "record_name": "something else", "user": "bob",
+        "record_name": "something else", "user": "bob", "mime": "text/plain",
     })
 
     assert mongo.inserted[0]["record_name"] == "A scanned folio"
+    assert mongo.inserted[0]["mime"] == "application/pdf"
     assert mongo.inserted[0]["user"] == "alice"
 
 

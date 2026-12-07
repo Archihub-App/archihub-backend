@@ -64,6 +64,8 @@ DELIBERATELY_ANONYMOUS_ROUTES = {
     "/canvasFormField/initView",
     "/canvasFormField/background",
     "/BITSOLNature/search",
+    "/flowEndpoint/inputs/{endpoint:path}",
+    "/flowEndpoint/{endpoint:path}",
 }
 
 

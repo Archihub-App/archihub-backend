@@ -184,6 +184,7 @@ def create(user: str, body: dict) -> tuple[dict, int]:
         "record_id": record_id,
         "record_name": record.get("displayName") or record.get("name"),
         "type": snap_type,
+        "mime": record.get("mime"),
         "data": data,
         "folders": folders,
         "createdAt": _now(),
@@ -226,7 +227,7 @@ def load_own(snap_id: str, user: str) -> tuple[dict | None, tuple[dict, int] | N
     snap = _mongo().get_record(
         COLLECTION,
         {"_id": object_id},
-        fields={"user": 1, "record_id": 1, "data": 1, "type": 1, "record_name": 1},
+        fields={"user": 1, "record_id": 1, "data": 1, "type": 1, "mime": 1, "record_name": 1},
     )
     if not snap:
         return None, ({"msg": _(MSG_NOT_FOUND)}, 404)

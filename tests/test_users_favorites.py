@@ -275,3 +275,61 @@ def test_a_favorite_the_caller_may_no_longer_open_is_not_resolved(mongo, monkeyp
 def test_a_snap_favorite_belongs_to_its_owner():
     assert services._may_see_favorite("snaps", {"user": "alice"}, "alice") is True
     assert services._may_see_favorite("snaps", {"user": "bob"}, "alice") is False
+
+
+def test_setting_a_resource_favorite_saves_post_type(mongo):
+    mongo.records["resources"] = {
+        "_id": ObjectId(VALID_ID),
+        "status": "published",
+        "post_type": "documento",
+    }
+    mongo.records["users"] = {"favorites": []}
+
+    _payload, status = services.set_favorite(
+        "alice", {"type": "resources", "id": VALID_ID, "view": "grid"}
+    )
+
+    assert status == 200
+    assert len(mongo.operators) == 1
+    _coll, _filters, operator = mongo.operators[0]
+    assert operator["$addToSet"]["favorites"]["post_type"] == "documento"
+
+
+def test_updating_existing_favorite_backfills_post_type(mongo):
+    mongo.records["resources"] = {
+        "_id": ObjectId(VALID_ID),
+        "status": "published",
+        "post_type": "fondo",
+    }
+    mongo.records["users"] = {
+        "favorites": [{"type": "resources", "id": VALID_ID, "view": "grid"}]
+    }
+
+    _payload, status = services.set_favorite(
+        "alice", {"type": "resources", "id": VALID_ID}
+    )
+
+    assert status == 200
+    assert len(mongo.operators) == 1
+    _coll, _filters, operator = mongo.operators[0]
+    assert operator == {"$set": {"favorites.$.post_type": "fondo"}}
+
+
+def test_get_favorites_returns_post_type(mongo):
+    mongo.records["users"] = {
+        "favorites": [
+            {"type": "resources", "id": VALID_ID, "view": "grid", "post_type": "documento"}
+        ]
+    }
+    mongo.collections["resources"] = [
+        {
+            "_id": ObjectId(VALID_ID),
+            "post_type": "documento",
+            "metadata": {"firstLevel": {"title": "A title"}},
+        }
+    ]
+
+    payload, status = services.get_favorites("alice", {"type": "resources", "page": 0})
+
+    assert status == 200
+    assert payload["results"][0]["post_type"] == "documento"

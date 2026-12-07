@@ -188,7 +188,89 @@ def test_the_listing_never_exposes_file_entries(mongo, media_root):
     payload, status = services.get_all()
 
     assert status == 200
-    assert set(payload[0]) == {"id", "name", "description", "slug", "thumbnail"}
+    assert set(payload[0]) == {
+        "id",
+        "name",
+        "description",
+        "slug",
+        "thumbnail",
+        "recordsCount",
+    }
+
+
+def test_the_listing_includes_published_public_records_count(mongo, media_root):
+    mongo.views[VIEW_ID] = view(visible=["foto", "documento"], parent="fondo-1")
+    captured = []
+
+    def counting(collection, filters=None):
+        captured.append((collection, filters))
+        return 42
+
+    mongo.count = counting
+
+    payload, status = services.get_all()
+
+    assert status == 200
+    assert payload[0]["recordsCount"] == 42
+    assert len(captured) == 1
+    collection, filters = captured[0]
+    assert collection == "resources"
+    assert filters["status"] == "published"
+    assert filters["parents.id"] == "fondo-1"
+    assert filters["post_type"] == {"$in": ["documento", "foto"]}
+    assert "$or" in filters
+
+
+def test_the_listing_uses_cached_records_count(mongo, media_root, monkeypatch):
+    import archihub.infra.cache as cache_module
+
+    mongo.views[VIEW_ID] = view(visible=["foto", "documento"], parent="fondo-1")
+    store = {}
+    mongo_calls = []
+
+    class Client:
+        enabled = True
+
+        def lookup(self, prefix, collections, fingerprint):
+            key = (prefix, collections, fingerprint)
+            return key, store.get(key)
+
+        def set(self, key, value, ttl):
+            store[key] = value
+
+    monkeypatch.setattr(cache_module, "get_cache", lambda: Client())
+
+    def counting(collection, filters=None):
+        mongo_calls.append(collection)
+        return 17
+
+    mongo.count = counting
+
+    first, status1 = services.get_all()
+    second, status2 = services.get_all()
+
+    assert status1 == 200 and status2 == 200
+    assert first[0]["recordsCount"] == 17
+    assert second[0]["recordsCount"] == 17
+    assert len(mongo_calls) == 1
+    assert services._count_resources.cache_collections == ("resources",)
+
+
+def test_the_listing_returns_zero_records_count_when_unscoped(mongo, media_root):
+    mongo.views[VIEW_ID] = view(visible=[], parent="")
+    called = []
+
+    def counting(collection, filters=None):
+        called.append(collection)
+        return 99
+
+    mongo.count = counting
+
+    payload, status = services.get_all()
+
+    assert status == 200
+    assert payload[0]["recordsCount"] == 0
+    assert called == []
 
 
 # ---------------------------------------------------------------------------

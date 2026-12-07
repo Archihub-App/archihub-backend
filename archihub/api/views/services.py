@@ -24,11 +24,13 @@ from bson.objectid import ObjectId
 from archihub.core import files as filestore
 from archihub.core.i18n import gettext as _
 from archihub.core.settings import get_settings
+from archihub.infra.cache import cached
 
 logger = logging.getLogger(__name__)
 
 COLLECTION = "views"
 RECORDS_COLLECTION = "records"
+RESOURCES_COLLECTION = "resources"
 
 #: Content types a view's own record entries carry. A view is not a resource,
 #: but its thumbnail hangs off it the same way a resource's files do.
@@ -180,10 +182,51 @@ def get_all() -> tuple[list, int]:
                 "description": view.get("description"),
                 "slug": view.get("slug"),
                 "thumbnail": _thumbnail(view),
+                "recordsCount": _records_count(view),
             }
             for view in views
         ]
     ), 200
+
+
+@cached("resources")
+def _count_resources(parent: str, visible: tuple[str, ...]) -> int:
+    """Count published public resources for a normalised ``(parent, visible)`` scope.
+
+    Cached against ``resources`` so repeated ``GET /views`` calls do not re-count
+    the collection; any write to ``resources`` invalidates the entry.
+    """
+    filters: dict = {
+        "status": "published",
+        "$or": [
+            {"accessRights": None},
+            {"accessRights": {"$exists": False}},
+            {"accessRights": ""},
+            {"accessRights": []},
+        ],
+    }
+    if parent:
+        filters["parents.id"] = parent
+    if visible:
+        filters["post_type"] = {"$in": list(visible)}
+
+    return _mongo().count(RESOURCES_COLLECTION, filters)
+
+
+def _records_count(view: dict) -> int:
+    """How many published public resources the view covers.
+
+    PUBLIC, AND SO COUNTS ONLY WHAT IS PUBLIC: unpublished or restricted
+    resources are excluded.
+    """
+    visible = tuple(
+        sorted({slug for slug in (view.get("visible") or []) if isinstance(slug, str) and slug})
+    )
+    parent = view.get("parent") or ""
+    if not parent and not visible:
+        return 0
+
+    return _count_resources(parent, visible)
 
 
 def get_view_info(slug: str) -> tuple[dict, int]:

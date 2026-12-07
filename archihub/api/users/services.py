@@ -799,19 +799,27 @@ def set_favorite(username: str, body: dict) -> tuple[dict, int]:
         ),
         None,
     )
+    post_type = target.get("post_type")
     if existing is not None:
+        updates: dict = {}
         if folders_provided:
+            updates["favorites.$.folders"] = validated_folders
+        if post_type is not None and existing.get("post_type") != post_type:
+            updates["favorites.$.post_type"] = post_type
+        if updates:
             mongo.update_record_operator(
                 "users",
                 {
                     "username": username,
                     "favorites": {"$elemMatch": {"type": body["type"], "id": body["id"]}},
                 },
-                {"$set": {"favorites.$.folders": validated_folders}},
+                {"$set": updates},
             )
         return {"msg": _("Favorite added successfully")}, 200
 
     entry: dict = {"type": body["type"], "id": body["id"], "view": body.get("view")}
+    if post_type is not None:
+        entry["post_type"] = post_type
     if folders_provided:
         entry["folders"] = validated_folders
 
@@ -938,12 +946,15 @@ def get_favorites(username: str, body: dict) -> tuple[dict | list, int]:
             continue
         record_id = str(record.pop("_id"))
         # Read for the check above, not part of the answer.
-        for key in ("post_type", "status", "accessRights", "parents", "user"):
+        for key in ("status", "accessRights", "parents", "user"):
             record.pop(key, None)
         fav_entry = by_id.get(record_id) or {}
         record["id"] = record_id
         record["view"] = fav_entry.get("view")
         record["folders"] = list(fav_entry.get("folders") or [])
+        post_type = record.get("post_type") or fav_entry.get("post_type")
+        if post_type is not None:
+            record["post_type"] = post_type
         resolved.append(record)
 
     return {"total": total, "results": resolved}, 200
