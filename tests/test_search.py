@@ -683,3 +683,111 @@ def test_every_known_placeholder_is_substituted():
     )
 
     assert "https://example.org/fondo/F-1/abc" in feed
+
+
+def test_extract_location_targets_picks_deepest_level_and_parent():
+    body = {
+        "location_filters": [
+            {
+                "destiny": "metadata.firstLevel.location",
+                "value": [
+                    {
+                        "level_0": {"ident": "CO"},
+                        "level_1": {"ident": "CO-ANT"},
+                        "level_2": {"ident": "05001"},
+                    },
+                    {
+                        "level_0": {"ident": "CO"},
+                        "level_1": None,
+                    },
+                ],
+            }
+        ]
+    }
+
+    assert query.extract_location_targets(body) == [
+        ("metadata.firstLevel.location", 2, "05001", "CO-ANT"),
+        ("metadata.firstLevel.location", 0, "CO", None),
+    ]
+
+
+def test_location_filter_on_a_withheld_field_is_dropped():
+    body = {
+        "location_filters": [
+            {
+                "destiny": "metadata.secret",
+                "value": [{"level_0": {"ident": "CO"}}],
+            }
+        ]
+    }
+
+    assert query.extract_location_targets(body, withheld_fields={"metadata.secret"}) == []
+
+
+def test_search_resolves_location_filters_against_shapes_index(monkeypatch):
+    monkeypatch.setattr(services, "indexing_enabled", lambda: True)
+    monkeypatch.setattr(services, "visible_types", lambda post_types, user: (post_types, None))
+    monkeypatch.setattr(services, "_declared_fields", lambda *args: (set(), set(), set()))
+    monkeypatch.setattr(services, "_audit", lambda *args: None)
+
+    calls = []
+
+    class Client:
+        def resolve_index(self, suffix):
+            return f"archihub-{suffix}"
+
+        def search(self, index, body):
+            calls.append((index, body))
+            if index == services.SHAPES_INDEX:
+                return {"hits": {"hits": [{"_id": "shape-123"}]}}
+            return {"hits": {"total": {"value": 0}, "hits": []}}
+
+    monkeypatch.setattr(services, "_client", lambda: Client())
+
+    payload, status = services.search(
+        {
+            "post_type": ["x"],
+            "location_filters": [
+                {
+                    "destiny": "metadata.firstLevel.location",
+                    "value": [
+                        {
+                            "level_0": {"ident": "CO"},
+                            "level_1": {"ident": "CO-ANT"},
+                        }
+                    ],
+                }
+            ],
+        },
+        None,
+        public=True,
+    )
+
+    assert status == 200
+    assert payload == {"total": 0, "resources": []}
+    assert len(calls) == 2
+
+    shapes_call, resources_call = calls
+    assert shapes_call[0] == "shapes"
+    assert shapes_call[1]["query"]["bool"]["must"] == [
+        {"term": {"properties.admin_level": 1}},
+        {"term": {"properties.ident": "CO-ANT"}},
+        {"term": {"properties.parent": "CO"}},
+    ]
+
+    assert resources_call[0] == "resources"
+    geo_filter = next(
+        f for f in resources_call[1]["query"]["bool"]["filter"] if "geo_shape" in f
+    )
+    assert geo_filter == {
+        "geo_shape": {
+            "metadata.firstLevel.location": {
+                "indexed_shape": {
+                    "index": "archihub-shapes",
+                    "id": "shape-123",
+                    "path": "geometry",
+                },
+                "relation": "intersects",
+            }
+        }
+    }

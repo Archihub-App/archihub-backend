@@ -283,6 +283,53 @@ def _apply_filters(query: dict, body: dict, withheld_fields: set[str]) -> None:
         filters.append({"range": {destiny: {"gte": span[0], "lte": span[1]}}})
 
 
+def extract_location_targets(
+    body: dict, withheld_fields: set[str] = frozenset()
+) -> list[tuple[str, int, str, str | None]]:
+    """Extract ``(destiny, admin_level, ident, parent)`` tuples from ``location_filters``.
+
+    Each entry names a form ``destiny`` and a list of administrative-level
+    selections. For each selection, the most specific level (2 -> 1 -> 0) is
+    chosen along with its immediate parent's ``ident`` when available.
+    """
+    raw_filters = body.get("location_filters")
+    if not isinstance(raw_filters, list):
+        return []
+
+    targets: list[tuple[str, int, str, str | None]] = []
+    for entry in raw_filters:
+        if not isinstance(entry, dict):
+            continue
+        destiny = entry.get("destiny")
+        values = entry.get("value")
+        if not isinstance(destiny, str) or not destiny or not isinstance(values, list):
+            continue
+        if _names_withheld(destiny, withheld_fields):
+            continue
+
+        for selection in values:
+            if not isinstance(selection, dict):
+                continue
+            for level in (2, 1, 0):
+                level_obj = selection.get(f"level_{level}")
+                if not isinstance(level_obj, dict):
+                    continue
+                ident = level_obj.get("ident")
+                if not isinstance(ident, str) or not ident:
+                    continue
+                parent = None
+                if level > 0:
+                    parent_obj = selection.get(f"level_{level - 1}")
+                    if isinstance(parent_obj, dict):
+                        parent_ident = parent_obj.get("ident")
+                        if isinstance(parent_ident, str) and parent_ident:
+                            parent = parent_ident
+                targets.append((destiny, level, ident, parent))
+                break
+
+    return targets
+
+
 #: The field gallery and blog cards are labelled with. Those views render it
 #: whatever columns are active, so it is always part of what they fetch.
 TITLE_FIELD = "metadata.firstLevel.title"

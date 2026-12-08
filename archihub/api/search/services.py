@@ -19,6 +19,7 @@ from archihub.core.security.jwt import ROLE_FAILURE_STATUS
 logger = logging.getLogger(__name__)
 
 RESOURCES_INDEX = "resources"
+SHAPES_INDEX = "shapes"
 
 #: What the indexer writes for a resource that declares no access right, and so
 #: what an anonymous caller is entitled to.
@@ -154,6 +155,7 @@ def search(body: dict, user: str | None, *, public: bool) -> tuple[dict, int]:
 
     client = _client()
     try:
+        _apply_location_filters(built, body, client, withheld)
         raw = client.search(RESOURCES_INDEX, built)
     except SearchUnavailable as exc:
         logger.warning("Search failed: %s", exc)
@@ -170,6 +172,53 @@ def search(body: dict, user: str | None, *, public: bool) -> tuple[dict, int]:
         logger.warning("Could not attach image previews to search results", exc_info=True)
     _audit(user, body)
     return response, 200
+
+
+def _apply_location_filters(
+    built: dict, body: dict, client, withheld_fields: set[str]
+) -> None:
+    """Resolve administrative boundaries in ``shapes`` and add ``geo_shape`` filters."""
+    targets = query_builder.extract_location_targets(body, withheld_fields)
+    if not targets:
+        return
+
+    filters = built["query"]["bool"]["filter"]
+    shapes_index = client.resolve_index(SHAPES_INDEX)
+
+    for destiny, level, ident, parent in targets:
+        must: list[dict] = [
+            {"term": {"properties.admin_level": level}},
+            {"term": {"properties.ident": ident}},
+        ]
+        if parent is not None:
+            must.append({"term": {"properties.parent": parent}})
+
+        shape_result = client.search(
+            SHAPES_INDEX,
+            {"query": {"bool": {"must": must}}, "size": 1, "_source": False},
+        )
+        hits = (shape_result.get("hits") or {}).get("hits") or []
+        if not hits:
+            continue
+
+        shape_id = hits[0].get("_id")
+        if not shape_id:
+            continue
+
+        filters.append(
+            {
+                "geo_shape": {
+                    destiny: {
+                        "indexed_shape": {
+                            "index": shapes_index,
+                            "id": shape_id,
+                            "path": "geometry",
+                        },
+                        "relation": "intersects",
+                    }
+                }
+            }
+        )
 
 
 def _may_see_deleted(user: str | None) -> bool:
