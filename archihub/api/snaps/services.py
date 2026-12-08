@@ -273,8 +273,7 @@ def update_folders(snap_id: str, user: str, body: dict) -> tuple[dict, int]:
 def list_for_user(user: str, body: dict) -> tuple[dict, int]:
     """One page of a user's snaps of a given kind.
 
-    Backs ``POST /users/snaps``. The heavy ``data`` field is projected out - a
-    listing shows names, and rendering needs the source file anyway.
+    Backs ``POST /users/snaps``.
     """
     snap_type = body.get("type")
     folder_id = body.get("folder_id")
@@ -305,7 +304,6 @@ def list_for_user(user: str, body: dict) -> tuple[dict, int]:
         mongo.get_all_records(
             COLLECTION,
             filters,
-            fields={"data": 0},
             sort=[("createdAt", -1)],
             limit=limit,
             skip=skip,
@@ -314,6 +312,8 @@ def list_for_user(user: str, body: dict) -> tuple[dict, int]:
 
     for snap in snaps:
         snap["_id"] = str(snap["_id"])
+        if snap.get("record_id") is not None:
+            snap["record_id"] = str(snap["record_id"])
         snap["folders"] = list(snap.get("folders") or [])
 
     return parse_result({"results": snaps, "total": mongo.count(COLLECTION, filters)}), 200

@@ -434,3 +434,81 @@ def test_a_binned_resource_has_no_readable_article(mongo):
     _payload, status = article.get_article_body(VALID_ID, "alice")
 
     assert status == 404
+
+
+def test_article_data_snaps_are_hydrated_with_record_id_and_data(mongo, monkeypatch):
+    import html as html_module
+    import json
+    import re
+
+    snap_id = "6aa818cc868c10c25a0628b0"
+    hidden_snap_id = "6aa818cc868c10c25a0628b1"
+    record_id = "6aa80a2ddfaf9e57d8f75914"
+    hidden_record_id = "6aa80a2ddfaf9e57d8f75915"
+    snap_data = {"bbox": {"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.2}, "page": 5}
+
+    snaps_in_db = [
+        {"_id": ObjectId(snap_id), "record_id": record_id, "data": snap_data},
+        {"_id": ObjectId(hidden_snap_id), "record_id": hidden_record_id, "data": {"bbox": {"x": 0, "y": 0, "width": 1, "height": 1}, "page": 1}},
+    ]
+
+    def get_all_records(collection, filters=None, sort=None, limit=0, skip=0, fields=None):
+        if collection == "snaps":
+            wanted = {str(o) for o in (filters or {}).get("_id", {}).get("$in", [])}
+            return [s for s in snaps_in_db if str(s["_id"]) in wanted]
+        return list(mongo.ancestors)
+
+    monkeypatch.setattr(mongo, "get_all_records", get_all_records)
+    monkeypatch.setattr("archihub.api.resources.services._mongo", lambda: mongo)
+    monkeypatch.setattr(
+        "archihub.api.records.services.load_visible",
+        lambda rid, user: ({"_id": rid}, None) if rid == record_id else (None, ({"msg": "denied"}, 403)),
+    )
+
+    single_quoted = f"""<div data-snaps='[{{"id":"{snap_id}","title":"doc.pdf","view":"document"}},{{"id":"{hidden_snap_id}","title":"secret.pdf","view":"document"}}]'>2 snaps</div>"""
+    double_quoted_payload = html_module.escape(json.dumps([{"id": snap_id, "title": "doc.pdf", "view": "document"}]), quote=True)
+    double_quoted = f'<div data-snaps="{double_quoted_payload}">1 snap</div>'
+
+    mongo.resource = resource(
+        articleBody=[
+            {"id": "b1", "type": "snap", "content": single_quoted},
+            {"id": "b2", "type": "snap", "content": double_quoted},
+        ]
+    )
+    mongo.user = {"accessRights": []}
+
+    payload, status = article.get_article_body(VALID_ID, "alice")
+
+    assert status == 200
+    b1_html = payload["articleBody"][0]["content"]
+    b1_match = re.search(r"data-snaps='(\[.*?\])'", b1_html)
+    assert b1_match is not None
+    b1_items = json.loads(html_module.unescape(b1_match.group(1)))
+    assert b1_items == [
+        {
+            "id": snap_id,
+            "title": "doc.pdf",
+            "view": "document",
+            "recordId": record_id,
+            "data": snap_data,
+        },
+        {
+            "id": hidden_snap_id,
+            "title": "secret.pdf",
+            "view": "document",
+        },
+    ]
+
+    b2_html = payload["articleBody"][1]["content"]
+    b2_match = re.search(r'data-snaps="(\[.*?\])"', b2_html)
+    assert b2_match is not None
+    b2_items = json.loads(html_module.unescape(b2_match.group(1)))
+    assert b2_items == [
+        {
+            "id": snap_id,
+            "title": "doc.pdf",
+            "view": "document",
+            "recordId": record_id,
+            "data": snap_data,
+        }
+    ]

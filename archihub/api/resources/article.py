@@ -154,7 +154,8 @@ def get_article_body(resource_id: str, user: str) -> tuple[dict, int]:
         logger.info("Denied %s the article of resource %s", user, resource_id)
         return {"msg": _(MSG_UNAUTHORIZED)}, ROLE_FAILURE_STATUS
 
-    return {"articleBody": serialise(resource.get("articleBody"))}, 200
+    article_body = _hydrate_article_snaps(resource.get("articleBody"), user)
+    return {"articleBody": serialise(article_body)}, 200
 
 
 # ---------------------------------------------------------------------------
@@ -386,6 +387,123 @@ def extract_ids(content, attribute: str) -> list[str]:
             return ids
 
     return []
+
+
+def _hydrate_article_snaps(article_body, user: str):
+    """Populate ``recordId`` and ``data`` on each entry inside ``data-snaps``.
+
+    The authenticated article route returns the editor's HTML fragments intact so
+    the editor can keep round-tripping them, while viewers that read
+    ``data-snaps`` get the snap's ``recordId`` and ``data`` (``bbox``,
+    ``page``) without an extra ``POST /users/snaps`` call.
+    """
+    if not isinstance(article_body, list):
+        return article_body
+
+    snap_ids: list[str] = []
+    for block in article_body:
+        if not isinstance(block, dict):
+            continue
+        content = block.get("content")
+        if isinstance(content, str) and "data-snaps" in content:
+            snap_ids.extend(extract_ids(content, "data-snaps"))
+
+    if not snap_ids:
+        return article_body
+
+    object_ids = [
+        oid for oid in (_to_object_id(i) for i in dict.fromkeys(snap_ids)) if oid is not None
+    ]
+    if not object_ids:
+        return article_body
+
+    snaps = _mongo().get_all_records(
+        "snaps",
+        {"_id": {"$in": object_ids}},
+        fields={"record_id": 1, "data": 1},
+    )
+
+    from archihub.api.records.services import load_visible
+
+    hydrated_by_id: dict[str, dict] = {}
+    visibility_cache: dict[str, bool] = {}
+    for snap in snaps:
+        record_id = snap.get("record_id")
+        if not record_id:
+            continue
+        record_id_str = str(record_id)
+        if record_id_str not in visibility_cache:
+            _record, error = load_visible(record_id_str, user)
+            visibility_cache[record_id_str] = error is None
+        if not visibility_cache[record_id_str]:
+            continue
+        hydrated_by_id[str(snap["_id"])] = {
+            "recordId": record_id_str,
+            "data": snap.get("data"),
+        }
+
+    if not hydrated_by_id:
+        return article_body
+
+    return [
+        {**block, "content": _inject_snaps_into_html(block["content"], hydrated_by_id)}
+        if isinstance(block, dict)
+        and isinstance(block.get("content"), str)
+        and "data-snaps" in block["content"]
+        else block
+        for block in article_body
+    ]
+
+
+def _inject_snaps_into_html(content: str, hydrated_by_id: dict[str, dict]) -> str:
+    import html as html_module
+    import json
+    import re
+
+    pattern = _DATA_ATTRIBUTE.format(attribute="data-snaps")
+
+    def _replace(match: re.Match[str]) -> str:
+        quote = match.group(1)
+        raw_json = html_module.unescape(match.group(2))
+        try:
+            parsed = json.loads(raw_json)
+        except (ValueError, TypeError):
+            return match.group(0)
+        if not isinstance(parsed, list):
+            return match.group(0)
+
+        updated = []
+        changed = False
+        for item in parsed:
+            if isinstance(item, dict):
+                snap_id = item.get("id") or item.get("_id")
+                info = hydrated_by_id.get(str(snap_id)) if snap_id is not None else None
+                if info is not None:
+                    updated.append({**item, **info})
+                    changed = True
+                else:
+                    updated.append(item)
+            elif isinstance(item, (str, int)) and not isinstance(item, bool):
+                info = hydrated_by_id.get(str(item))
+                if info is not None:
+                    updated.append({"id": str(item), **info})
+                    changed = True
+                else:
+                    updated.append(item)
+            else:
+                updated.append(item)
+
+        if not changed:
+            return match.group(0)
+
+        serialised = json.dumps(updated, separators=(",", ":"), ensure_ascii=False)
+        if quote == "'":
+            encoded = serialised.replace("'", "&#39;")
+        else:
+            encoded = html_module.escape(serialised, quote=True)
+        return f"data-snaps={quote}{encoded}{quote}"
+
+    return re.sub(pattern, _replace, content, flags=re.DOTALL)
 
 
 def extract_favorite(content) -> tuple[str | None, str | None]:

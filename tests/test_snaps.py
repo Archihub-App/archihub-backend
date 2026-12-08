@@ -338,6 +338,34 @@ def test_a_negative_page_is_treated_as_the_first(mongo):
     assert status == 200
 
 
+def test_listing_document_snaps_includes_record_id_and_data(mongo, monkeypatch):
+    seen_fields = []
+    orig_get_all = mongo.get_all_records
+
+    def spy_get_all(collection, filters=None, sort=None, limit=0, skip=0, fields=None):
+        seen_fields.append(fields)
+        return orig_get_all(collection, filters=filters, sort=sort, limit=limit, skip=skip, fields=fields)
+
+    monkeypatch.setattr(mongo, "get_all_records", spy_get_all)
+    mongo.snaps["doc"] = snap(
+        user="alice",
+        snap_type="document",
+        data={"bbox": {"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.2}, "page": 5},
+    )
+
+    payload, status = services.list_for_user("alice", {"type": "document", "page": 0})
+
+    assert status == 200
+    assert seen_fields == [None]
+    item = payload["results"][0]
+    assert item["_id"] == SNAP_ID
+    assert item["record_id"] == RECORD_ID
+    assert item["data"] == {
+        "bbox": {"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.2},
+        "page": 5,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------
