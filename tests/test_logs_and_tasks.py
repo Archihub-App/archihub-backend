@@ -116,6 +116,43 @@ def test_metadata_is_replaced_by_presentable_details(mongo):
     assert payload[0]["details"]["filters"]["keyword"] == "x"
 
 
+def test_get_logs_for_resource_sorts_bson_serialized_dates(mongo):
+    """Regression: parse_result turns datetime into {'$date': ...}, which cannot be compared directly."""
+    from datetime import datetime, timezone
+
+    t1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 1, 2, 10, 0, 0, tzinfo=timezone.utc)
+    t3 = datetime(2026, 1, 3, 10, 0, 0, tzinfo=timezone.utc)
+    mongo.rows["logs"] = [
+        {"date": t3, "metadata": {"resource": {"_id": "r1", "title": "v3"}}},
+        {"date": t1, "metadata": {"resource": {"_id": "r1", "title": "v1"}}},
+        {"date": t2, "metadata": {"resource": {"_id": "r1", "title": "v2"}}},
+    ]
+
+    payload, status = logs.get_logs_for_resource({"page": 0}, "r1")
+
+    assert status == 200
+    assert [(c["field"], c["old"], c["new"]) for c in payload] == [
+        ("title", "v2", "v3"),
+        ("title", "v1", "v2"),
+    ]
+
+
+def test_extract_changes_handles_mixed_and_missing_dates():
+    entries = [
+        {"date": None, "metadata": {"resource": {"_id": "r1", "title": "v0"}}},
+        {"date": "2026-01-01T10:00:00Z", "metadata": {"resource": {"_id": "r1", "title": "v1"}}},
+        {"date": {"$date": "2026-01-02T10:00:00.123Z"}, "metadata": {"resource": {"_id": "r1", "title": "v2"}}},
+    ]
+
+    changes = logs.extract_changes(entries)
+
+    assert [(c["field"], c["old"], c["new"]) for c in changes] == [
+        ("title", "v1", "v2"),
+        ("title", "v0", "v1"),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Task access control
 # ---------------------------------------------------------------------------

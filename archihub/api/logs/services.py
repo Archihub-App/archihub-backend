@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from bson import json_util
 
@@ -262,6 +262,35 @@ def compare_objects(old_obj, new_obj, path_prefix: str, date) -> list[dict]:
     return changes
 
 
+def _date_sort_key(value) -> tuple[int, float]:
+    """Normalize a log entry's date (datetime, ISO string, or BSON ``$date``) for sorting."""
+    if isinstance(value, dict) and "$date" in value:
+        value = value["$date"]
+        if isinstance(value, dict) and "$numberLong" in value:
+            try:
+                value = int(value["$numberLong"])
+            except (TypeError, ValueError):
+                return (0, 0.0)
+
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return (1, dt.timestamp())
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return (1, float(value) / 1000.0)
+
+    if isinstance(value, str) and value:
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return (0, 0.0)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (1, dt.timestamp())
+
+    return (0, 0.0)
+
+
 def extract_changes(logs: list[dict]) -> list[dict]:
     """Turn a series of create/update entries into a change history.
 
@@ -269,7 +298,7 @@ def extract_changes(logs: list[dict]) -> list[dict]:
     "what changed, when" rather than a list of full snapshots.
     """
     history: list[dict] = []
-    ordered = sorted(logs, key=lambda entry: entry.get("date") or "")
+    ordered = sorted(logs, key=lambda entry: _date_sort_key(entry.get("date")))
 
     previous = None
     for entry in ordered:
