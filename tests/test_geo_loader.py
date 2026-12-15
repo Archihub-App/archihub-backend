@@ -378,3 +378,23 @@ def test_a_level_split_across_files_keeps_every_file(tmp_path, monkeypatch):
 
     assert len(stored) == 2
     assert cleared == [{"properties.admin_level": 0}]
+
+
+def test_countries_without_an_iso_code_get_an_identifier_of_their_own():
+    pandas = pytest.importorskip("pandas")
+    features = pandas.DataFrame(
+        {"ident": ["CO", "-99", "-99"], "adm0_a3": ["COL", "FRA", "NOR"]}
+    )
+
+    services._identify_unnumbered(features)
+
+    assert list(features["ident"]) == ["CO", "FRA", "NOR"]
+
+
+def test_a_boundary_file_without_country_codes_keeps_its_identifiers():
+    pandas = pytest.importorskip("pandas")
+    features = pandas.DataFrame({"ident": ["05", "-99"]})
+
+    services._identify_unnumbered(features)
+
+    assert list(features["ident"]) == ["05", "-99"]

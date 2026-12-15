@@ -468,6 +468,22 @@ def _repair_invalid_geometries(features, source_name: str, gpd):
     return features[keep] if dropped else features
 
 
+#: What the published country file carries where a territory has no ISO code.
+UNASSIGNED_IDENT = "-99"
+
+
+def _identify_unnumbered(features) -> None:
+    """Give each shape without an ISO code the file's own three-letter code.
+
+    A place is looked up by its identifier, so two shapes of a level and parent
+    must never share one. ``adm0_a3`` is distinct for every country shape.
+    """
+    if "adm0_a3" not in features.columns:
+        return
+    unnumbered = features["ident"] == UNASSIGNED_IDENT
+    features.loc[unnumbered, "ident"] = features.loc[unnumbered, "adm0_a3"]
+
+
 def _load_boundary_file(path, level: int) -> int:
     """Add one GeoJSON file's features to an administrative level."""
     import json
@@ -484,6 +500,7 @@ def _load_boundary_file(path, level: int) -> int:
         if required not in features.columns:
             raise ValueError(f"{path.name}: boundary features have no {required!r} property")
 
+    _identify_unnumbered(features)
     features["admin_level"] = level
     # Stripped BEFORE capitalising, not after: published boundary names carry
     # stray leading spaces, and `capitalize` uppercases the first character -
