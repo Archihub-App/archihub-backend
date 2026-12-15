@@ -366,6 +366,31 @@ def test_listing_document_snaps_includes_record_id_and_data(mongo, monkeypatch):
     }
 
 
+def test_listing_by_resource_covers_its_files_and_stays_with_the_caller(mongo, monkeypatch):
+    queries = []
+
+    def get_all_records(collection, filters=None, sort=None, limit=0, skip=0, fields=None):
+        queries.append((collection, filters))
+        return [{"_id": ObjectId(RECORD_ID)}] if collection == "records" else [snap()]
+
+    monkeypatch.setattr(mongo, "get_all_records", get_all_records)
+
+    payload, status = services.list_for_user("alice", {"resource_id": OTHER_ID, "page": 0})
+
+    assert status == 200
+    assert payload["results"][0]["record_id"] == RECORD_ID
+    assert queries == [
+        ("records", {"parent.id": OTHER_ID}),
+        ("snaps", {"user": "alice", "record_id": {"$in": [RECORD_ID]}}),
+    ]
+
+
+def test_listing_by_resource_refuses_anything_but_an_id(mongo):
+    _payload, status = services.list_for_user("alice", {"resource_id": {"$ne": None}})
+
+    assert status == 400
+
+
 # ---------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------

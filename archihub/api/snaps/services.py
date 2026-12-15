@@ -271,16 +271,21 @@ def update_folders(snap_id: str, user: str, body: dict) -> tuple[dict, int]:
 
 
 def list_for_user(user: str, body: dict) -> tuple[dict, int]:
-    """One page of a user's snaps of a given kind.
+    """One page of a user's snaps of a given kind, in a folder, or of one resource.
 
-    Backs ``POST /users/snaps``.
+    Backs ``POST /users/snaps``. ``resource_id`` narrows the listing to snaps
+    taken from that resource's files; like ``folder_id``, it makes ``type``
+    optional. Only the caller's own snaps are ever listed.
     """
     snap_type = body.get("type")
     folder_id = body.get("folder_id")
+    resource_id = body.get("resource_id")
+    if resource_id is not None and not isinstance(resource_id, str):
+        return {"msg": _("Resource does not exist")}, 400
     if snap_type is not None:
         if snap_type not in SNAP_TYPES:
             return {"msg": _("Unsupported snap type")}, 400
-    elif not folder_id:
+    elif not folder_id and not resource_id:
         return {"msg": _("Unsupported snap type")}, 400
 
     page = body.get("page") or 0
@@ -300,6 +305,10 @@ def list_for_user(user: str, body: dict) -> tuple[dict, int]:
     skip = 0 if use_all else page * PAGE_SIZE
 
     mongo = _mongo()
+    if resource_id:
+        records = mongo.get_all_records("records", {"parent.id": resource_id}, fields={"_id": 1})
+        filters["record_id"] = {"$in": [str(record["_id"]) for record in records]}
+
     snaps = list(
         mongo.get_all_records(
             COLLECTION,
