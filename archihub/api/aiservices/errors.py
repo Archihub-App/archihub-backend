@@ -85,6 +85,10 @@ STATUS_REASONS = {
 }
 
 
+#: How much of an upstream error's text is kept in the message.
+UPSTREAM_DETAIL_LENGTH = 300
+
+
 class ProviderError(Exception):
     """A model call that failed, with the reason and the facts behind it."""
 
@@ -102,6 +106,10 @@ class ProviderError(Exception):
         self.status_code = status_code
         self.provider_code = provider_code
         self.retry_after = retry_after
+
+    def __reduce__(self):
+        """Rebuild from the constructor's own arguments, so a task result can carry it."""
+        return type(self), (self.reason, str(self)), self.__dict__
 
     @property
     def retryable(self) -> bool:
@@ -209,7 +217,25 @@ def _unpack(body: object) -> tuple[str, str | None]:
         return "", None
 
     message = error.get("message") or error.get("detail") or ""
+    upstream = _upstream_detail(error.get("metadata"))
+    if upstream:
+        message = f"{message} ({upstream})" if message else upstream
     code = error.get("code") or error.get("type") or error.get("status")
     return (message if isinstance(message, str) else str(message)), (
         str(code) if code is not None else None
     )
+
+
+def _upstream_detail(metadata: object) -> str:
+    """Who failed and what it said, when the provider fronts other providers.
+
+    A gateway such as OpenRouter answers a generic message and puts the cause in
+    ``error.metadata``: ``provider_name`` and the upstream's ``raw`` text.
+    """
+    if not isinstance(metadata, dict):
+        return ""
+    raw = metadata.get("raw") or ""
+    if not isinstance(raw, str):
+        raw = json.dumps(raw, ensure_ascii=False, default=str)
+    raw = " ".join(raw.split())[:UPSTREAM_DETAIL_LENGTH]
+    return ": ".join(part for part in (str(metadata.get("provider_name") or ""), raw) if part)
