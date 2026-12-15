@@ -257,17 +257,25 @@ def get_all(body: dict, user: str) -> tuple[dict, int]:
 
 
 def _access_right_term(access_right):
-    """Resolve an access-right id to its display term, or None."""
+    """The name of an access level, or None for a resource that declares none.
+
+    ``None`` is what the listing shows as public, so a level that cannot be
+    named is answered with its id, never with ``None``.
+    """
     if not access_right:
         return None
     try:
-        from archihub.api.lists.services import get_option_by_id
+        from archihub.core.roles import get_access_rights
 
-        option = get_option_by_id(access_right)
-        return option.get("term") if isinstance(option, dict) else None
+        options = get_access_rights().get("options") or []
+        terms = {option.get("id"): option.get("term") for option in options}
     except Exception:
-        logger.debug("Could not resolve access right %r", access_right, exc_info=True)
-        return None
+        logger.warning("Could not read the access levels", exc_info=True)
+        terms = {}
+
+    if isinstance(access_right, list):
+        return ", ".join(terms.get(right) or str(right) for right in access_right)
+    return terms.get(access_right) or access_right
 
 
 # ---------------------------------------------------------------------------

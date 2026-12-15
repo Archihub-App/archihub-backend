@@ -491,3 +491,35 @@ def test_a_type_without_view_roles_is_visible_to_everyone(mongo, as_user):
 def test_a_type_with_view_roles_requires_one_of_them(mongo, as_user):
     mongo.records["post_types"] = {"viewRoles": ["curator"]}
     assert services.can_view_type("alice", "restricted") is False
+
+
+# ---------------------------------------------------------------------------
+# The access level a listing shows
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        (None, None),
+        ([], None),
+        ("level-1", "Reservado"),
+        (["level-1", "level-2"], "Reservado, Clasificado"),
+        ("gone", "gone"),
+    ],
+)
+def test_a_listing_names_the_access_level_from_the_system_settings(monkeypatch, stored, shown):
+    """``None`` reads as public on screen, so a restricted resource never gets it."""
+    levels = [{"id": "level-1", "term": "Reservado"}, {"id": "level-2", "term": "Clasificado"}]
+    monkeypatch.setattr("archihub.core.roles.get_access_rights", lambda: {"options": levels})
+
+    assert services._access_right_term(stored) == shown
+
+
+def test_a_level_is_not_shown_as_public_when_the_settings_cannot_be_read(monkeypatch):
+    def unavailable():
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr("archihub.core.roles.get_access_rights", unavailable)
+
+    assert services._access_right_term("level-1") == "level-1"
