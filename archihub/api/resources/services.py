@@ -333,10 +333,27 @@ def get_by_id(resource_id: str, user: str) -> tuple[dict, int]:
         # Anything else unencodable is handled by the response encoder, which
         # renders datetimes as HTTP dates.
         resource["_id"] = str(resource["_id"])
+
+        # A reader may open a record without being allowed to read its content
+        # type's configuration, so the screen is told here.
+        if _has_article(object_id, resource.get("post_type")):
+            resource["hasArticle"] = True
         return resource, 200
     except Exception:
         logger.exception("Could not load resource %s", resource_id)
         return {"msg": _("Error while processing the request")}, 500
+
+
+def _has_article(object_id, post_type: str | None) -> bool:
+    """Whether the content type holds articles and this resource's has a block."""
+    if not post_type:
+        return False
+    mongo = _mongo()
+    content_type = mongo.get_record("post_types", {"slug": post_type}, fields={"isArticle": 1})
+    if not (content_type or {}).get("isArticle"):
+        return False
+    written = {"_id": object_id, "articleBody.0": {"$exists": True}}
+    return mongo.get_record(COLLECTION, written, fields={"_id": 1}) is not None
 
 
 def load_visible(

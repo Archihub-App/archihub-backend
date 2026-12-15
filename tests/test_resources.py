@@ -227,6 +227,29 @@ def test_a_content_types_view_roles_are_enforced_on_the_detail_route(mongo, as_u
     assert status == 404
 
 
+@pytest.mark.parametrize(
+    ("type_holds_articles", "blocks", "expected"),
+    [(True, 1, True), (True, 0, None), (False, 1, None)],
+)
+def test_the_detail_says_whether_there_is_an_article_to_read(
+    mongo, as_user, type_holds_articles, blocks, expected
+):
+    """A reader cannot open the content type's configuration to find out."""
+    stored = {"_id": ObjectId(VALID_ID), "accessRights": None, "post_type": "nota"}
+
+    def find(filters):
+        return stored if blocks or "articleBody.0" not in filters else None
+
+    mongo.records["resources"] = find
+    mongo.records["users"] = {"accessRights": []}
+    mongo.records["post_types"] = {"slug": "nota", "isArticle": type_holds_articles}
+
+    payload, status = services.get_by_id(VALID_ID, "alice")
+    assert status == 200
+    assert payload.get("hasArticle") is expected
+    assert "articleBody" not in payload
+
+
 # ---------------------------------------------------------------------------
 # Listing
 # ---------------------------------------------------------------------------
