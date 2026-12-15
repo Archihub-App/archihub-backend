@@ -1298,7 +1298,7 @@ def update_me(body: dict, current_user: str) -> tuple[dict, int]:
     _register_log(
         current_user,
         "user_password_change" if "password" in update else "user_profile_update",
-        {"user": current_user, "fields": sorted(field for field in update if field != "password")},
+        {"user": current_user, "fields": sorted(set(update) - {"password", "passwordChangedAt"})},
     )
 
     if "password" in update:
