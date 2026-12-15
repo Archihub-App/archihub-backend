@@ -362,14 +362,14 @@ def test_a_plain_user_cannot_create_an_admin_key(scoped, mongo):
 def test_an_admin_can_create_an_admin_key(scoped, mongo):
     payload, status = scoped.create_named_key("boss", "pw", api_keys.SCOPE_ADMIN)
 
-    assert status == 200
+    assert status == 201
     assert api_keys.verify_key(payload["access_token"]) is not None
 
 
 def test_any_authenticated_user_can_create_a_public_key(scoped, mongo):
     _payload, status = scoped.create_named_key("alice", "pw", api_keys.SCOPE_PUBLIC)
 
-    assert status == 200
+    assert status == 201
 
 
 def test_an_unknown_scope_is_refused_before_the_password_is_even_right(scoped, mongo):

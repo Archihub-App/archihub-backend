@@ -1466,7 +1466,7 @@ def issue_api_key(
         # Stated in the payload as well as the docs: this response is the only
         # time the value exists.
         "msg": _("Store this key now - it will not be shown again"),
-    }, 200
+    }, 201
 
 
 #: Which role a scope requires. The four per-scope routes each pin this with a

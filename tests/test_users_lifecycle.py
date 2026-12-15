@@ -302,7 +302,7 @@ def test_a_correct_password_issues_a_key(mongo, monkeypatch):
 
     payload, status = services.issue_api_key("alice", "correct-horse", "public")
 
-    assert status == 200
+    assert status == 201
     assert payload["access_token"] == "ahk_abc_secret"
     # The response says outright that this is the only copy.
     assert "not be shown again" in payload["msg"] or "shown again" in payload["msg"]
