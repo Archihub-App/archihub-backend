@@ -791,3 +791,22 @@ def test_search_resolves_location_filters_against_shapes_index(monkeypatch):
             }
         }
     }
+
+
+@pytest.mark.parametrize("shape_hits", [[], [{}]])
+def test_a_place_without_a_boundary_matches_nothing(shape_hits):
+    """Dropping the filter would answer with every record, inside the place or not."""
+
+    class Client:
+        def resolve_index(self, suffix):
+            return f"archihub-{suffix}"
+
+        def search(self, index, body):
+            return {"hits": {"hits": shape_hits}}
+
+    built = {"query": {"bool": {"filter": []}}}
+    body = {"location_filters": [{"destiny": "metadata.lugar", "value": [{"level_0": {"ident": "ZZ"}}]}]}
+
+    services._apply_location_filters(built, body, Client(), set())
+
+    assert built["query"]["bool"]["filter"] == [{"match_none": {}}]

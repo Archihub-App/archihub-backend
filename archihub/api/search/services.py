@@ -177,7 +177,11 @@ def search(body: dict, user: str | None, *, public: bool) -> tuple[dict, int]:
 def _apply_location_filters(
     built: dict, body: dict, client, withheld_fields: set[str]
 ) -> None:
-    """Resolve administrative boundaries in ``shapes`` and add ``geo_shape`` filters."""
+    """Resolve administrative boundaries in ``shapes`` and add ``geo_shape`` filters.
+
+    A place with no stored boundary matches nothing: the caller asked for what
+    lies inside it, and every other result would be outside the question.
+    """
     targets = query_builder.extract_location_targets(body, withheld_fields)
     if not targets:
         return
@@ -198,12 +202,10 @@ def _apply_location_filters(
             {"query": {"bool": {"must": must}}, "size": 1, "_source": False},
         )
         hits = (shape_result.get("hits") or {}).get("hits") or []
-        if not hits:
-            continue
-
-        shape_id = hits[0].get("_id")
+        shape_id = hits[0].get("_id") if hits else None
         if not shape_id:
-            continue
+            filters.append({"match_none": {}})
+            return
 
         filters.append(
             {
