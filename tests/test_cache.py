@@ -314,6 +314,7 @@ WRITE_METHODS = {
     "upsert_record": ("things", {"_id": 1}, {"a": 2}),
     "update_records": ("things", {"a": 1}, {"a": 2}),
     "update_record_operator": ("things", {"_id": 1}, {"$set": {"a": 2}}),
+    "update_records_operator": ("things", {"a": 1}, {"$pull": {"b": 2}}),
     "increment_record": ("things", {"_id": 1}, "n", 1),
     "delete_record": ("things", {"_id": 1}),
     "delete_records": ("things", {"a": 1}),
@@ -396,6 +397,8 @@ DECLARED = {
     ("archihub.api.lists.services", "_resolved_list"): ("lists", "options"),
     # Reads only `resources`; the caller's rights are applied after the cache.
     ("archihub.api.resources.access", "restricted_ancestors"): ("resources",),
+    # Which types are reserved comes from `post_types`, the rest from `resources`.
+    ("archihub.api.views.services", "_count_resources"): ("resources", "post_types"),
 }
 
 

@@ -33,6 +33,7 @@ class FakeMongo:
         self.updates: list[tuple[dict, dict]] = []
         self.deleted: list[dict] = []
         self.counts: dict = {}
+        self.reserved_types: list[str] = []
 
     def get_record(self, collection, filters=None, fields=None):
         filters = filters or {}
@@ -51,6 +52,10 @@ class FakeMongo:
             return self.counts.get("total", 0)
         return self.counts.get(kind, 0)
 
+    def distinct(self, collection, field, filters=None):
+        assert (collection, field) == ("post_types", "slug")
+        return list(self.reserved_types)
+
     def insert_record(self, collection, record):
         self.inserted.append(record)
         return FakeInsert(ObjectId(VIEW_ID))
@@ -67,6 +72,7 @@ def mongo(monkeypatch):
     fake = FakeMongo()
     monkeypatch.setattr(services, "_mongo", lambda: fake)
     monkeypatch.setattr(services, "_audit", lambda *a, **k: None)
+    monkeypatch.setattr("archihub.api.resources.access.restricted_ancestors", lambda: [])
     return fake
 
 
@@ -218,7 +224,38 @@ def test_the_listing_includes_published_public_records_count(mongo, media_root):
     assert filters["status"] == "published"
     assert filters["parents.id"] == "fondo-1"
     assert filters["post_type"] == {"$in": ["documento", "foto"]}
-    assert "$or" in filters
+    assert filters["$and"], "the access rule is missing from the count"
+
+
+def test_the_records_count_leaves_out_what_an_ancestor_reserves(mongo, media_root, monkeypatch):
+    """The listing is public: its number may not include inherited restrictions."""
+    from archihub.api.resources import access
+
+    reserved = {"id": "fondo-reservado", "accessRights": "reservado", "parents": []}
+    monkeypatch.setattr(access, "restricted_ancestors", lambda: [reserved])
+    mongo.views[VIEW_ID] = view(visible=["foto"])
+    captured = []
+    mongo.count = lambda collection, filters=None: captured.append(filters) or 1
+
+    services.get_all()
+
+    assert captured[0]["$and"] == [access.access_rights_clause(None)]
+    assert "fondo-reservado" in str(captured[0])
+
+
+@pytest.mark.parametrize(
+    ("visible", "expected"),
+    [(["foto", "acta"], {"$in": ["foto"]}), (["acta"], {"$in": []}), ([], {"$nin": ["acta"]})],
+)
+def test_the_records_count_leaves_out_types_reserved_by_role(mongo, media_root, visible, expected):
+    mongo.reserved_types = ["acta"]
+    mongo.views[VIEW_ID] = view(visible=visible, parent="fondo-1")
+    captured = []
+    mongo.count = lambda collection, filters=None: captured.append(filters) or 1
+
+    services.get_all()
+
+    assert captured[0]["post_type"] == expected
 
 
 def test_the_listing_uses_cached_records_count(mongo, media_root, monkeypatch):
@@ -253,7 +290,7 @@ def test_the_listing_uses_cached_records_count(mongo, media_root, monkeypatch):
     assert first[0]["recordsCount"] == 17
     assert second[0]["recordsCount"] == 17
     assert len(mongo_calls) == 1
-    assert services._count_resources.cache_collections == ("resources",)
+    assert services._count_resources.cache_collections == ("resources", "post_types")
 
 
 def test_the_listing_returns_zero_records_count_when_unscoped(mongo, media_root):

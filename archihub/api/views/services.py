@@ -189,35 +189,39 @@ def get_all() -> tuple[list, int]:
     ), 200
 
 
-@cached("resources")
+@cached("resources", "post_types")
 def _count_resources(parent: str, visible: tuple[str, ...]) -> int:
-    """Count published public resources for a normalised ``(parent, visible)`` scope.
+    """Count the public resources of a normalised ``(parent, visible)`` scope.
 
-    Cached against ``resources`` so repeated ``GET /views`` calls do not re-count
-    the collection; any write to ``resources`` invalidates the entry.
+    The rule of ``resources.access.is_public`` stated as a query: published, no
+    access right of its own or inherited, and a content type that declares no
+    ``viewRoles``. Cached against both collections that rule reads, so repeated
+    ``GET /views`` calls do not re-count.
     """
+    from archihub.api.resources.access import access_rights_clause
+
+    mongo = _mongo()
+    reserved = set(mongo.distinct("post_types", "slug", {"viewRoles.0": {"$exists": True}}))
     filters: dict = {
         "status": "published",
-        "$or": [
-            {"accessRights": None},
-            {"accessRights": {"$exists": False}},
-            {"accessRights": ""},
-            {"accessRights": []},
-        ],
+        "post_type": (
+            {"$in": [slug for slug in visible if slug not in reserved]}
+            if visible
+            else {"$nin": sorted(reserved)}
+        ),
+        "$and": [access_rights_clause(None)],
     }
     if parent:
         filters["parents.id"] = parent
-    if visible:
-        filters["post_type"] = {"$in": list(visible)}
 
-    return _mongo().count(RESOURCES_COLLECTION, filters)
+    return mongo.count(RESOURCES_COLLECTION, filters)
 
 
 def _records_count(view: dict) -> int:
     """How many published public resources the view covers.
 
-    PUBLIC, AND SO COUNTS ONLY WHAT IS PUBLIC: unpublished or restricted
-    resources are excluded.
+    PUBLIC, AND SO COUNTS ONLY WHAT IS PUBLIC: the number is the one an
+    anonymous visitor could reach by opening the view.
     """
     visible = tuple(
         sorted({slug for slug in (view.get("visible") or []) if isinstance(slug, str) and slug})
