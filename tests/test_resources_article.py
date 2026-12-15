@@ -512,3 +512,20 @@ def test_article_data_snaps_are_hydrated_with_record_id_and_data(mongo, monkeypa
             "data": snap_data,
         }
     ]
+
+
+@pytest.mark.parametrize("title", ["A &amp; B", "O'Higgins", 'dice "hola"', "&#39;", "<b>"])
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_hydrating_a_snap_keeps_every_character_of_its_title(title, quote):
+    import html as html_module
+    import json
+
+    raw = json.dumps([{"id": "s1", "title": title}], ensure_ascii=False)
+    content = f"<div data-snaps={quote}{html_module.escape(raw, quote=True)}{quote}>x</div>"
+
+    hydrated = article._inject_snaps_into_html(content, {"s1": {"recordId": "r1", "data": None}})
+
+    encoded = hydrated.split(f"data-snaps={quote}", 1)[1].split(quote, 1)[0]
+    assert json.loads(html_module.unescape(encoded)) == [
+        {"id": "s1", "title": title, "recordId": "r1", "data": None}
+    ]

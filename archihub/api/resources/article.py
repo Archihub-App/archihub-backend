@@ -498,7 +498,7 @@ def _inject_snaps_into_html(content: str, hydrated_by_id: dict[str, dict]) -> st
 
         serialised = json.dumps(updated, separators=(",", ":"), ensure_ascii=False)
         if quote == "'":
-            encoded = serialised.replace("'", "&#39;")
+            encoded = serialised.replace("&", "&amp;").replace("'", "&#39;")
         else:
             encoded = html_module.escape(serialised, quote=True)
         return f"data-snaps={quote}{encoded}{quote}"
