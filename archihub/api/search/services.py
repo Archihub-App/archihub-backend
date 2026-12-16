@@ -278,8 +278,11 @@ def shape(raw: dict, body: dict, *, view: str, every_right: bool = False) -> dic
         if held == PUBLIC_RIGHT:
             resource.pop("accessRights", None)
         elif held:
-            term = rights.get(held) or (held if every_right else None)
-            if term is None:
+            # A stored value may be a list: holding any one of them is enough.
+            levels = held if isinstance(held, list) else [held]
+            names = [rights.get(level) or (str(level) if every_right else None) for level in levels]
+            term = ", ".join(name for name in names if name)
+            if not term:
                 # An access right the instance no longer defines. Dropping the
                 # document is the conservative reading: we cannot say who it is
                 # for, so we do not show it.

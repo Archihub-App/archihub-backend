@@ -283,6 +283,16 @@ def test_a_restricted_result_shows_the_terms_display_name(rights):
     assert shaped["resources"][0]["accessRights"] == "Reserved collection"
 
 
+def test_a_result_holding_a_list_of_levels_names_those_the_instance_defines(rights):
+    hits = _hits({"accessRights": ["reserved", "gone"]})
+
+    reader = services.shape(hits, {}, view="list")
+    admin = services.shape(hits, {}, view="list", every_right=True)
+
+    assert reader["resources"][0]["accessRights"] == "Reserved collection"
+    assert admin["resources"][0]["accessRights"] == "Reserved collection, gone"
+
+
 def test_a_result_carrying_an_access_right_the_instance_no_longer_defines_is_dropped(rights):
     """We cannot say who it is for, so we do not show it."""
     shaped = services.shape(_hits({"accessRights": "removed-long-ago"}), {}, view="list")
