@@ -59,12 +59,16 @@ def _wipe_mongo() -> None:
     Collections are DROPPED rather than emptied, since a partial wipe leaves
     cross-collection references pointing at documents that no longer exist.
     `system` is kept: losing it would take the disposability marker with it,
-    after which no further reset could run.
+    after which no further reset could run. The restart counter is kept too:
+    every process restarts when it changes, whatever its new value.
     """
+    from archihub.core.runtime_restart import RESTART_CONTROL_OPTION
     from archihub.core.security.test_control import TEST_MODE_MARKER_NAME
 
     mongo = _mongo()
-    mongo.delete_records("system", {"name": {"$ne": TEST_MODE_MARKER_NAME}})
+    mongo.delete_records(
+        "system", {"name": {"$nin": [TEST_MODE_MARKER_NAME, RESTART_CONTROL_OPTION]}}
+    )
 
     for name in mongo.get_collections():
         if name == "system":

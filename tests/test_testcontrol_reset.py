@@ -126,12 +126,13 @@ def test_the_system_collection_survives_a_wipe(disposable):
     assert set(disposable.dropped) == {"resources", "records"}
 
 
-def test_the_wipe_keeps_the_marker_and_removes_every_other_setting(disposable):
+def test_the_wipe_keeps_the_marker_and_the_restart_counter_only(disposable):
+    """Every process restarts when the counter changes, so a reset leaves it alone."""
     testcontrol._wipe_mongo()
 
-    collection, filters = disposable.deleted[0]
+    [(collection, filters)] = disposable.deleted
     assert collection == "system"
-    assert filters == {"name": {"$ne": "test_mode_active"}}
+    assert filters == {"name": {"$nin": ["test_mode_active", "runtime_control"]}}
 
 
 # ---------------------------------------------------------------------------
