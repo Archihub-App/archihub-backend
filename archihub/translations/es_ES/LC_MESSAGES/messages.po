@@ -2623,3 +2623,18 @@ msgstr "Indexación finalizada para %(count)s lugares"
 
 msgid "Indexing finished for %(count)s places (%(failed)s failed)"
 msgstr "Indexación finalizada para %(count)s lugares (%(failed)s con error)"
+
+msgid "Row"
+msgstr "Fila"
+
+msgid "Identifier"
+msgstr "Identificador"
+
+msgid "Error"
+msgstr "Error"
+
+msgid "Status"
+msgstr "Estado"
+
+msgid "The article is being changed by someone else, please try again"
+msgstr "Otra persona está cambiando el artículo, inténtalo de nuevo"

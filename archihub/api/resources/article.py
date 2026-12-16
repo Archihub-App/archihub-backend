@@ -163,16 +163,41 @@ def get_article_body(resource_id: str, user: str) -> tuple[dict, int]:
 # ---------------------------------------------------------------------------
 
 
+#: How many times a write is tried against the latest version of the article.
+WRITE_ATTEMPTS = 5
+
+
+def _until_written(attempt) -> tuple[dict, int]:
+    """The answer of ``attempt``, called again while it returns ``None``.
+
+    Each write replaces the whole article, so it only applies to the version it
+    was prepared from: ``None`` says somebody else wrote in between.
+    """
+    for _attempt in range(WRITE_ATTEMPTS):
+        answer = attempt()
+        if answer is not None:
+            return answer
+    return {"msg": _("The article is being changed by someone else, please try again")}, 409
+
+
 def update_article_body(resource_id: str, body: dict, user: str) -> tuple[dict, int]:
     """Replace a resource's article.
 
     ONLY ``articleBody`` IS WRITTEN. Status, access rights, content type and
     placement change only through the resource-update route and its checks.
     """
+    return _until_written(lambda: _try_update(resource_id, body, user))
+
+
+def _try_update(resource_id: str, body: dict, user: str) -> tuple[dict, int] | None:
     from archihub.api.users.services import has_role
 
     resource = _load(
-        resource_id, {"post_type": 1, "accessRights": 1, "parents": 1, "createdBy": 1}
+        resource_id,
+        {
+            "post_type": 1, "accessRights": 1, "parents": 1, "createdBy": 1,
+            "articleBody": 1, "updatedAt": 1,
+        },
     )
     # Checked before anything is read off it.
     if not resource:
@@ -188,7 +213,13 @@ def update_article_body(resource_id: str, body: dict, user: str) -> tuple[dict, 
         logger.info("Denied %s an article edit on resource %s", user, resource_id)
         return {"msg": _(MSG_UNAUTHORIZED)}, ROLE_FAILURE_STATUS
 
-    _write(resource_id, serialise(article_body), user)
+    article_body = _with_stored_comments(article_body, resource.get("articleBody"))
+    if not _valid_blocks(article_body):
+        # The stored comments count towards the size too.
+        return {"msg": _("Article body has an invalid format")}, 400
+
+    if not _write(resource, serialise(article_body), user):
+        return None
     _audit(user, {"resource": resource_id, "articleBody": article_body})
     # An article save is a resource update like any other to its subscribers:
     # the search document carries the article's text, and the blog view lists
@@ -198,6 +229,26 @@ def update_article_body(resource_id: str, body: dict, user: str) -> tuple[dict, 
     return {"msg": _("Article body updated")}, 200
 
 
+def _with_stored_comments(blocks: list[dict], stored) -> list[dict]:
+    """``blocks`` with the comments their stored versions hold.
+
+    Whoever saves the text may not know of a comment added since they opened
+    it, so a block that is still in the article, matched by id, keeps the
+    stored ones whatever was sent for it.
+    """
+    comments = {
+        block["id"]: block["comments"]
+        for block in (stored if isinstance(stored, list) else [])
+        if isinstance(block, dict) and block.get("id") and block.get("comments")
+    }
+    return [
+        {**block, "comments": comments[block["id"]]}
+        if isinstance(block.get("id"), str) and block["id"] in comments
+        else block
+        for block in blocks
+    ]
+
+
 def add_block_comment(resource_id: str, body: dict, user: str) -> tuple[dict, int]:
     """Attach a reviewer comment to one block of the article.
 
@@ -205,11 +256,18 @@ def add_block_comment(resource_id: str, body: dict, user: str) -> tuple[dict, in
     preferred: an index is only meaningful against the version of the article
     the client was looking at, and blocks move.
     """
+    return _until_written(lambda: _try_comment(resource_id, body, user))
+
+
+def _try_comment(resource_id: str, body: dict, user: str) -> tuple[dict, int] | None:
     from archihub.api.users.services import has_role
 
     resource = _load(
         resource_id,
-        {"post_type": 1, "articleBody": 1, "accessRights": 1, "parents": 1, "createdBy": 1},
+        {
+            "post_type": 1, "accessRights": 1, "parents": 1, "createdBy": 1,
+            "articleBody": 1, "updatedAt": 1,
+        },
     )
     if not resource:
         return {"msg": _(MSG_NOT_FOUND)}, 404
@@ -246,7 +304,8 @@ def add_block_comment(resource_id: str, body: dict, user: str) -> tuple[dict, in
     comments.append(comment)
     block["comments"] = comments
 
-    _write(resource_id, serialise(article_body), user, updated_at=created_at)
+    if not _write(resource, serialise(article_body), user, updated_at=created_at):
+        return None
     _audit(
         user,
         {
@@ -301,17 +360,22 @@ def _resolve_block(article_body: list, body: dict) -> tuple[int, tuple[dict, int
     return index, None
 
 
-def _write(resource_id: str, article_body, user: str, updated_at=None) -> None:
-    """The only write in this module, and it touches three fields."""
-    _mongo().update_record(
+def _write(resource: dict, article_body, user: str, updated_at=None) -> bool:
+    """The only write in this module, and it touches three fields.
+
+    ``resource`` is the version the article was prepared from. Returns whether
+    it was still the stored one; nothing is written otherwise.
+    """
+    result = _mongo().update_record(
         COLLECTION,
-        {"_id": _to_object_id(resource_id)},
+        {"_id": resource["_id"], "updatedAt": resource.get("updatedAt")},
         {
             "articleBody": article_body,
             "updatedAt": updated_at or _now(),
             "updatedBy": user,
         },
     )
+    return result.matched_count > 0
 
 
 def _audit(user: str, details: dict) -> None:

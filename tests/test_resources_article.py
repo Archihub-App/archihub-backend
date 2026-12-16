@@ -8,6 +8,7 @@ a caller the rule in ``article.may_edit`` allows.
 from __future__ import annotations
 
 import datetime
+from types import SimpleNamespace
 
 import pytest
 from bson.objectid import ObjectId
@@ -26,6 +27,7 @@ class FakeMongo:
         self.user: dict | None = None
         self.writes: list[tuple[dict, dict]] = []
         self.hooks: list[tuple[str, dict]] = []
+        self.before_write: list = []
 
     def get_record(self, collection, filters=None, fields=None):
         if collection == "post_types":
@@ -38,7 +40,12 @@ class FakeMongo:
         return list(self.ancestors)
 
     def update_record(self, collection, filters, update_model):
+        if self.before_write:
+            self.before_write.pop(0)()
+        if filters["updatedAt"] != self.resource.get("updatedAt"):
+            return SimpleNamespace(matched_count=0)
         self.writes.append((filters, update_model))
+        return SimpleNamespace(matched_count=1)
 
 
 @pytest.fixture
@@ -529,3 +536,75 @@ def test_hydrating_a_snap_keeps_every_character_of_its_title(title, quote):
     assert json.loads(html_module.unescape(encoded)) == [
         {"id": "s1", "title": title, "recordId": "r1", "data": None}
     ]
+
+
+def test_saving_the_text_keeps_the_comments_of_its_blocks(mongo):
+    """One added since the article was opened, too. A block that was removed takes its own along."""
+    comments = [{"comment": "check the date", "user": "bob"}]
+    mongo.resource = resource(createdBy="alice", articleBody=[
+        {"id": "b1", "type": "paragraph", "content": "a", "comments": comments},
+        {"id": "b2", "type": "paragraph", "content": "b", "comments": comments},
+    ])
+    mongo.user = {"accessRights": []}
+    mongo.type = {"editRoles": [], "viewRoles": []}
+
+    _payload, status = article.update_article_body(VALID_ID, {"articleBody": [
+        {"id": "b1", "type": "paragraph", "content": "a, edited", "comments": []},
+        {"id": "b3", "type": "paragraph", "content": "new"},
+    ]}, "alice")
+
+    assert status == 200
+    [first, second] = mongo.writes[-1][1]["articleBody"]
+    assert first["content"] == "a, edited" and first["comments"] == comments
+    assert "comments" not in second
+
+
+def test_a_comment_written_while_the_text_is_saved_is_kept(mongo):
+    block = {"id": "b1", "type": "paragraph", "content": "a"}
+    comments = [{"comment": "just in time", "user": "bob"}]
+    mongo.resource = resource(createdBy="alice", updatedAt=1, articleBody=[block])
+    mongo.user = {"accessRights": []}
+    mongo.type = {"editRoles": [], "viewRoles": []}
+
+    def somebody_comments():
+        mongo.resource = resource(
+            createdBy="alice", updatedAt=2, articleBody=[{**block, "comments": comments}]
+        )
+
+    mongo.before_write = [somebody_comments]
+    sent = {"articleBody": [{**block, "content": "b"}]}
+    _payload, status = article.update_article_body(VALID_ID, sent, "alice")
+
+    assert status == 200
+    assert len(mongo.writes) == 1
+    assert mongo.writes[0][1]["articleBody"] == [{**block, "content": "b", "comments": comments}]
+
+
+def test_an_article_that_never_stops_changing_answers_409(mongo):
+    mongo.resource = resource(createdBy="alice", updatedAt=0)
+    mongo.user = {"accessRights": []}
+    mongo.type = {"editRoles": [], "viewRoles": []}
+
+    def changes():
+        mongo.resource = {**mongo.resource, "updatedAt": mongo.resource["updatedAt"] + 1}
+
+    mongo.before_write = [changes] * article.WRITE_ATTEMPTS
+    _payload, status = article.update_article_body(VALID_ID, {"articleBody": []}, "alice")
+
+    assert status == 409
+    assert mongo.writes == []
+
+
+def test_the_stored_comments_count_towards_the_size(mongo, monkeypatch):
+    monkeypatch.setattr(article, "MAX_ARTICLE_BYTES", 300)
+    block = {"id": "b1", "type": "paragraph", "content": "a"}
+    mongo.resource = resource(
+        createdBy="alice", articleBody=[{**block, "comments": [{"comment": "x" * 400}]}]
+    )
+    mongo.user = {"accessRights": []}
+    mongo.type = {"editRoles": [], "viewRoles": []}
+
+    _payload, status = article.update_article_body(VALID_ID, {"articleBody": [block]}, "alice")
+
+    assert status == 400
+    assert mongo.writes == []
