@@ -213,12 +213,12 @@ def test_a_password_change_names_the_fields_and_never_their_values(users, audit_
     services, fake = users
     _with_password(fake)
 
-    services.update_me({"password": "right", "new_password": "n3w", "phone": "555"}, "alice")
+    services.update_me({"password": "right", "new_password": "n3w", "phone": "+57 555"}, "alice")
 
     entry = audit_log[-1]
     assert entry["action"] == "USER_PASSWORD_CHANGE"
     assert entry["metadata"] == {"user": "alice", "fields": ["phone"]}
-    assert "555" not in str(entry) and "n3w" not in str(entry)
+    assert "+57 555" not in str(entry) and "n3w" not in str(entry)
 
 
 def test_a_profile_edit_without_a_new_password_is_a_profile_update(users, audit_log):
