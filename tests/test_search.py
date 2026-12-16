@@ -810,3 +810,94 @@ def test_a_place_without_a_boundary_matches_nothing(shape_hits):
     services._apply_location_filters(built, body, Client(), set())
 
     assert built["query"]["bool"]["filter"] == [{"match_none": {}}]
+
+
+def _location_search(places, boundaries):
+    """The filters added for ``places`` (field -> countries), given the known boundaries."""
+
+    class Client:
+        def resolve_index(self, suffix):
+            return f"archihub-{suffix}"
+
+        def search(self, index, body):
+            ident = body["query"]["bool"]["must"][1]["term"]["properties.ident"]
+            return {"hits": {"hits": [{"_id": ident}] if ident in boundaries else []}}
+
+    built = {"query": {"bool": {"filter": []}}}
+    body = {
+        "location_filters": [
+            {"destiny": field, "value": [{"level_0": {"ident": ident}} for ident in idents]}
+            for field, idents in places.items()
+        ]
+    }
+    services._apply_location_filters(built, body, Client(), set())
+    return built["query"]["bool"]["filter"]
+
+
+def _shape_ids(clauses):
+    return [
+        field["indexed_shape"]["id"]
+        for clause in clauses
+        for field in clause["geo_shape"].values()
+    ]
+
+
+def test_several_places_in_one_field_widen_the_search():
+    filters = _location_search({"metadata.lugar": ["CO", "EC"]}, {"CO", "EC"})
+
+    assert len(filters) == 1
+    assert filters[0]["bool"]["minimum_should_match"] == 1
+    assert _shape_ids(filters[0]["bool"]["should"]) == ["CO", "EC"]
+
+
+def test_places_in_different_fields_narrow_the_search():
+    filters = _location_search({"metadata.origen": ["CO"], "metadata.destino": ["EC"]}, {"CO", "EC"})
+
+    assert _shape_ids(filters) == ["CO", "EC"]
+
+
+def test_a_place_without_a_boundary_does_not_hide_the_others():
+    filters = _location_search({"metadata.lugar": ["CO", "ZZ"]}, {"CO"})
+
+    assert _shape_ids(filters) == ["CO"]
+
+
+def _built_for(rights):
+    return query.build(
+        {"post_type": ["x"]},
+        statuses=["published"],
+        access_rights=rights,
+        declared_fields=set(),
+        sortable_text_fields=set(),
+    )["query"]["bool"]["filter"]
+
+
+def test_an_administrator_finds_every_access_level(monkeypatch):
+    monkeypatch.setattr("archihub.api.users.services.has_role", lambda user, role: role == "admin")
+
+    assert services.access_rights_for("root") is None
+    assert not any("accessRights.keyword" in f.get("terms", {}) for f in _built_for(None))
+
+
+def test_everyone_else_finds_only_the_levels_they_hold(monkeypatch):
+    monkeypatch.setattr("archihub.api.users.services.has_role", lambda user, role: False)
+    monkeypatch.setattr("archihub.api.resources.access.user_access_rights", lambda user: ["r1"])
+
+    rights = services.access_rights_for("ana")
+
+    assert rights == ["r1", "public"]
+    assert {"terms": {"accessRights.keyword": rights}} in _built_for(rights)
+    # An empty list is a caller with no rights, never a caller with all of them.
+    assert {"terms": {"accessRights.keyword": []}} in _built_for([])
+
+
+@pytest.mark.parametrize(("every_right", "shown"), [(False, []), (True, ["gone"])])
+def test_a_level_that_no_longer_exists_is_shown_only_to_administrators(
+    monkeypatch, every_right, shown
+):
+    monkeypatch.setattr(services, "_right_terms", lambda: {})
+    raw = {"hits": {"total": {"value": 1}, "hits": [{"_id": "1", "_source": {"accessRights": "gone"}}]}}
+
+    payload = services.shape(raw, {}, view="list", every_right=every_right)
+
+    assert [r["accessRights"] for r in payload["resources"]] == shown

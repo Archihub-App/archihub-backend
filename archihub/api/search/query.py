@@ -158,7 +158,7 @@ def build(
     body: dict,
     *,
     statuses: list[str],
-    access_rights: list[str],
+    access_rights: list[str] | None,
     declared_fields: set[str],
     sortable_text_fields: set[str],
     withheld_fields: set[str] = frozenset(),
@@ -166,7 +166,8 @@ def build(
     """The Elasticsearch query for one search request.
 
     ``declared_fields`` are the fields this caller may read; ``withheld_fields``
-    the declared ones they may not.
+    the declared ones they may not. ``access_rights`` are the values a result may
+    carry, or ``None`` when the caller may find every one.
     """
     post_types = _strings(body.get("post_type"), "post_type")
     if not post_types:
@@ -189,8 +190,9 @@ def build(
     filters: list[dict] = [
         {"terms": {"post_type.keyword": post_types}},
         {"terms": {"status.keyword": statuses}},
-        {"terms": {"accessRights.keyword": access_rights}},
     ]
+    if access_rights is not None:
+        filters.append({"terms": {"accessRights.keyword": access_rights}})
 
     query: dict = {
         "track_total_hits": True,

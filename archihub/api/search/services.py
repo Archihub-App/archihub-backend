@@ -78,12 +78,20 @@ def visible_types(post_types: list[str], user: str | None) -> tuple[list[str], s
     return post_types, None
 
 
-def access_rights_for(user: str | None) -> list[str]:
-    """The access-right values a caller's results may carry."""
+def access_rights_for(user: str | None) -> list[str] | None:
+    """The access-right values a caller's results may carry.
+
+    ``None`` is every value: an administrator finds what they may open, which is
+    the rule ``resources.access.may_view_resource`` states.
+    """
     if user is None:
         return [PUBLIC_RIGHT]
 
     from archihub.api.resources.access import user_access_rights
+    from archihub.api.users.services import has_role
+
+    if has_role(user, "admin"):
+        return None
 
     return [*user_access_rights(user), PUBLIC_RIGHT]
 
@@ -142,10 +150,11 @@ def search(body: dict, user: str | None, *, public: bool) -> tuple[dict, int]:
             may_see_deleted=_may_see_deleted(user),
         )
 
+        held_rights = access_rights_for(user)
         built = query_builder.build(
             body,
             statuses=statuses,
-            access_rights=access_rights_for(user),
+            access_rights=held_rights,
             declared_fields=declared,
             sortable_text_fields=sortable_text,
             withheld_fields=withheld,
@@ -164,7 +173,7 @@ def search(body: dict, user: str | None, *, public: bool) -> tuple[dict, int]:
         return {"msg": _("The search could not be completed")}, 502
 
     view = body.get("viewType") or "list"
-    response = shape(raw, body, view=view)
+    response = shape(raw, body, view=view, every_right=held_rights is None)
     try:
         attach_previews(response["resources"], view, user=user, public=public)
     except Exception:
@@ -179,6 +188,9 @@ def _apply_location_filters(
 ) -> None:
     """Resolve administrative boundaries in ``shapes`` and add ``geo_shape`` filters.
 
+    Several places in one field widen the search: a result lies in any of them.
+    Different fields narrow it: a result satisfies each one.
+
     A place with no stored boundary matches nothing: the caller asked for what
     lies inside it, and every other result would be outside the question.
     """
@@ -189,7 +201,9 @@ def _apply_location_filters(
     filters = built["query"]["bool"]["filter"]
     shapes_index = client.resolve_index(SHAPES_INDEX)
 
+    places: dict[str, list[dict]] = {}
     for destiny, level, ident, parent in targets:
+        field_places = places.setdefault(destiny, [])
         must: list[dict] = [
             {"term": {"properties.admin_level": level}},
             {"term": {"properties.ident": ident}},
@@ -204,10 +218,9 @@ def _apply_location_filters(
         hits = (shape_result.get("hits") or {}).get("hits") or []
         shape_id = hits[0].get("_id") if hits else None
         if not shape_id:
-            filters.append({"match_none": {}})
-            return
+            continue
 
-        filters.append(
+        field_places.append(
             {
                 "geo_shape": {
                     destiny: {
@@ -221,6 +234,14 @@ def _apply_location_filters(
                 }
             }
         )
+
+    for clauses in places.values():
+        if not clauses:
+            filters.append({"match_none": {}})
+        elif len(clauses) == 1:
+            filters.append(clauses[0])
+        else:
+            filters.append({"bool": {"should": clauses, "minimum_should_match": 1}})
 
 
 def _may_see_deleted(user: str | None) -> bool:
@@ -237,8 +258,12 @@ def _may_see_deleted(user: str | None) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def shape(raw: dict, body: dict, *, view: str) -> dict:
-    """Turn an Elasticsearch response into what the interface renders."""
+def shape(raw: dict, body: dict, *, view: str, every_right: bool = False) -> dict:
+    """Turn an Elasticsearch response into what the interface renders.
+
+    ``every_right`` keeps a result whose access right the instance no longer
+    defines, shown by its id. It is for a caller no access right applies to.
+    """
     hits = raw.get("hits") or {}
     total = (hits.get("total") or {}).get("value", 0)
 
@@ -253,7 +278,7 @@ def shape(raw: dict, body: dict, *, view: str) -> dict:
         if held == PUBLIC_RIGHT:
             resource.pop("accessRights", None)
         elif held:
-            term = rights.get(held)
+            term = rights.get(held) or (held if every_right else None)
             if term is None:
                 # An access right the instance no longer defines. Dropping the
                 # document is the conservative reading: we cannot say who it is
