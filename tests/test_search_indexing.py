@@ -376,3 +376,16 @@ def test_building_a_mapping_does_not_mutate_the_shared_definitions():
     second = mapping.build_resources_mapping({"metadata": {"title": {"type": "text"}}})
 
     assert second["properties"]["metadata"]["properties"]["title"]["type"] == "text"
+
+
+def test_an_article_is_indexed_as_it_is_read():
+    """Markdown escapes what would be formatting; the reader never sees the slash."""
+    resource = {
+        "articleBody": [
+            {"type": "paragraph", "content": r"1923\. Acta de \_prueba\_ con \<b> y R\&D"},
+            {"type": "paragraph", "content": "<b>Otra</b> parte"},
+            {"type": "paragraph", "content": None},
+        ]
+    }
+
+    assert documents._article_text(resource) == "1923. Acta de _prueba_ con <b> y R&D Otra parte"

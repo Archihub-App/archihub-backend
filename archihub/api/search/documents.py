@@ -280,13 +280,21 @@ def build_resource_document(
     return document
 
 
+#: A character Markdown escapes to be read as written: ``1923\\. Acta``.
+_MARKDOWN_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+
+
 def _article_text(resource: dict) -> str | None:
     """An article's paragraphs flattened into one searchable string."""
     parts: list[str] = []
     for block in resource.get("articleBody") or []:
         if not isinstance(block, dict) or block.get("type") != "paragraph":
             continue
-        content = strip_html(block.get("content"))
+        markdown = block.get("content")
+        if isinstance(markdown, str):
+            # As a character reference, an escaped "<" opens no tag.
+            markdown = _MARKDOWN_ESCAPE.sub(lambda match: f"&#{ord(match[1])};", markdown)
+        content = strip_html(markdown)
         if content:
             parts.append(content)
     return " ".join(parts) if parts else None
