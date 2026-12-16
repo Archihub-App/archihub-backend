@@ -546,3 +546,27 @@ def test_a_level_is_not_shown_as_public_when_the_settings_cannot_be_read(monkeyp
     monkeypatch.setattr("archihub.core.roles.get_access_rights", unavailable)
 
     assert services._access_right_term("level-1") == "level-1"
+
+
+def test_the_listing_shows_the_level_a_resource_inherits(mongo, as_admin):
+    child, open_child = ObjectId(), ObjectId()
+    rows = {
+        "listing": [
+            {"_id": child, "parents": [{"id": PARENT_ID}]},
+            {"_id": open_child, "parents": []},
+        ],
+        "ancestors": [{"_id": ObjectId(PARENT_ID), "accessRights": "reserved"}],
+    }
+
+    def get_all_records(collection, filters=None, **kwargs):
+        wanted = "ancestors" if "_id" in (filters or {}) else "listing"
+        return [dict(row) for row in rows[wanted]]
+
+    mongo.get_all_records = get_all_records
+
+    payload, status = services.get_all({"post_type": ["documento"]}, "root")
+
+    assert status == 200
+    shown = {row["id"]: row["accessRights"] for row in payload["resources"]}
+    assert shown == {str(child): "reserved", str(open_child): None}
+    assert all("parents" not in row for row in payload["resources"])

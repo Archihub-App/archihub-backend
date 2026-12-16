@@ -183,16 +183,24 @@ def effective_access_right(resource: dict) -> str | None:
     own = resource.get("accessRights")
     if own:
         return own
+    return governing_access_rights([resource])[0]
 
-    object_ids = ancestor_object_ids([resource])
-    if not object_ids:
-        return None
 
-    rows = _mongo().get_all_records(
-        "resources", {"_id": {"$in": object_ids}}, fields={"accessRights": 1}
+def governing_access_rights(resources: list[dict]) -> list:
+    """:func:`effective_access_right` of each resource, in order.
+
+    Reads every ancestor in one query. Each resource needs its ``parents``.
+    """
+    object_ids = ancestor_object_ids(resources)
+    rows = (
+        _mongo().get_all_records(
+            "resources", {"_id": {"$in": object_ids}}, fields={"accessRights": 1}
+        )
+        if object_ids
+        else []
     )
     rights = {str(row["_id"]): row.get("accessRights") for row in rows}
-    return inherited_access_right(resource, rights)
+    return [inherited_access_right(resource, rights) for resource in resources]
 
 
 def ancestor_object_ids(resources: list[dict]) -> list:

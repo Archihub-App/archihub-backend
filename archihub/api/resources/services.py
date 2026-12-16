@@ -210,6 +210,8 @@ def get_all(body: dict, user: str) -> tuple[dict, int]:
         fields = {
             "accessRights": 1, "filesObj": 1, "ident": 1, "post_type": 1,
             "createdAt": 1, "metadata.firstLevel.title": 1,
+            # Read for the inherited access level, not part of the answer.
+            "parents": 1,
         }
         # Displaying a column widens the projection and nothing else. It must not
         # narrow the result set: the catalogue browse screen offers a column
@@ -238,14 +240,16 @@ def get_all(body: dict, user: str) -> tuple[dict, int]:
         )
         total = mongo.count(COLLECTION, filters)
 
-        for resource in resources:
+        rights = access.governing_access_rights(resources)
+        for resource, right in zip(resources, rights):
+            resource.pop("parents", None)
             resource["id"] = str(resource.pop("_id"))
 
             if "filesObj" in resource:
                 # The listing shows a count, not the file records themselves.
                 resource["files"] = len(resource.pop("filesObj") or [])
 
-            resource["accessRights"] = _access_right_term(resource.get("accessRights"))
+            resource["accessRights"] = _access_right_term(right)
 
             for field_path in fields:
                 _isoformat_in_place(resource, field_path)
@@ -257,7 +261,7 @@ def get_all(body: dict, user: str) -> tuple[dict, int]:
 
 
 def _access_right_term(access_right):
-    """The name of an access level, or None for a resource that declares none.
+    """The name of an access level, or None for a resource none governs.
 
     ``None`` is what the listing shows as public, so a level that cannot be
     named is answered with its id, never with ``None``.
