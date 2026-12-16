@@ -1,0 +1,92 @@
+# English texts for the messages whose source is written in Spanish.
+msgid ""
+msgstr ""
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Procesamiento de archivos"
+msgstr "File processing"
+
+msgid "Plugin para procesar archivos y generar versiones para consulta en el gestor documental"
+msgstr "Plugin that processes files and generates versions to view in the document manager"
+
+msgid "Procesar archivos"
+msgstr "Process files"
+
+msgid "Sobreescribir archivos existentes"
+msgstr "Overwrite existing files"
+
+msgid "Instrucciones"
+msgstr "Instructions"
+
+msgid "Sobreescribir archivos ya procesados. Si esta opción está desactivada, el plugin solo procesará los archivos que no tengan una versión procesada."
+msgstr "Overwrite files that were already processed. When this option is off, the plugin only processes the files that have no processed version."
+
+msgid "Este plugin permite procesar archivos y generar versiones para consulta en el gestor documental. Para ello, puede especificar el tipo de contenido sobre el cual quiere generar las versiones."
+msgstr "This plugin processes files and generates versions to view in the document manager. Choose the content type to generate the versions for."
+
+msgid "Tipos de contenido a generar"
+msgstr "Content types to generate"
+
+msgid "Este plugin permite procesar archivos y generar versiones para consulta en el gestor documental. Para ello, puede especificar el tipo de contenido sobre el cual quiere generar las versiones y los filtros que desea aplicar. Es importante notar que el proceso de generación de versiones puede tardar varios minutos, dependiendo de la cantidad de recursos que se encuentren en el gestor documental y el tamaño original de los archivos."
+msgstr "This plugin processes files and generates versions to view in the document manager. Choose the content type to generate the versions for and the filters to apply. Generating the versions can take several minutes, depending on the number of resources in the document manager and the original size of the files."
+
+msgid "Exportar inventarios"
+msgstr "Export inventories"
+
+msgid "Plugin para exportar inventarios de los recursos y del contenido del gestor documental."
+msgstr "Plugin that exports inventories of the resources and content of the document manager."
+
+msgid "Este plugin permite generar inventarios en archivo excel del contenido del gestor documental. Para ello, puede especificar el tipo de contenido sobre el cual quiere generar el inventario y los filtros que desea aplicar. El archivo se encontrará en su perfil para su descarga una vez se haya terminado de generar. Es importante notar que el proceso de generación de inventarios puede tardar varios minutos, dependiendo de la cantidad de recursos que se encuentren en el gestor documental."
+msgstr "This plugin generates Excel inventories of the content of the document manager. Choose the content type to generate the inventory for and the filters to apply. When it is ready, the file can be downloaded from your profile. Generating an inventory can take several minutes, depending on the number of resources in the document manager."
+
+msgid "Generar texto líquido"
+msgstr "Generate liquid text"
+
+msgid "Generar texto líquido a partir de los archivos catalogados en el sistema"
+msgstr "Generate liquid text from the files catalogued in the system"
+
+msgid "Crear texto líquido"
+msgstr "Create liquid text"
+
+msgid "Sobreescribir procesamientos existentes"
+msgstr "Overwrite existing processing results"
+
+msgid "Descargar texto líquido"
+msgstr "Download liquid text"
+
+msgid "Formato del archivo"
+msgstr "File format"
+
+msgid "Actualización masiva de recursos"
+msgstr "Bulk resource update"
+
+msgid "Plugin para actualizar masivamente los recursos del gestor documental."
+msgstr "Plugin that updates the resources of the document manager in bulk."
+
+msgid "La actualización masiva de recursos permite actualizar los recursos del gestor documental de manera masiva. Para ello, se debe subir un archivo Excel con los recursos a actualizar. El archivo debe tener la misma estructura que el archivo de exportación de recursos."
+msgstr "The bulk update changes many resources of the document manager at once. Upload an Excel file with the resources to update. The file must have the same structure as the resource export file."
+
+msgid "Archivo Excel"
+msgstr "Excel file"
+
+msgid "Espacio en blanco como borrado de contenido"
+msgstr "Treat blank cells as content to delete"
+
+msgid "Si se selecciona esta opción, los campos en blanco en el archivo Excel se interpretarán como borrado de contenido."
+msgstr "When this option is selected, blank cells in the Excel file delete the content of the field."
+
+msgid "Programador de tareas"
+msgstr "Task scheduler"
+
+msgid "Plugin para la gestión de tareas programadas"
+msgstr "Plugin that manages scheduled tasks"
+
+msgid "Desde aquí puedes programar tareas del sistema para que se ejecuten periódicamente. Puedes seleccionar la tarea, la periodicidad y la hora de ejecución o un intervalo. Si la periodicidad es \"Cada x minutos\" o \"Cada x horas\", debes indicar el intervalo. Si la periodicidad es \"Una vez a la semana\", se ejecutará el día lunes a la hora seleccionada. Si la periodicidad es \"Una vez al mes\", se ejecutará el primer día del mes a la hora seleccionada. Si la periodicidad es \"Una vez al año\", se ejecutará el primer día del año a la hora seleccionada."
+msgstr "Schedule system tasks here to run periodically. Choose the task, how often it runs, and the time or an interval. With \"Every x minutes\" or \"Every x hours\", state the interval. With \"Once a week\", it runs on Monday at the chosen time. With \"Once a month\", it runs on the first day of the month at the chosen time. With \"Once a year\", it runs on the first day of the year at the chosen time."
+
+msgid "Tareas a programar"
+msgstr "Tasks to schedule"

@@ -26,6 +26,8 @@ import json
 import logging
 from collections.abc import Iterator
 
+from archihub.core.i18n import gettext as _
+
 logger = logging.getLogger(__name__)
 
 #: Sent periodically so proxies do not close an idle connection. A comment line
@@ -94,7 +96,7 @@ def event_stream(chunks: Iterator, *, on_error=None) -> Iterator[str]:
         if on_error:
             on_error(exc)
         yield frame(
-            {"error": "An unexpected error occurred", "reason": errors.Reason.UNKNOWN.value},
+            {"error": _("An unexpected error occurred"), "reason": errors.Reason.UNKNOWN.value},
             event="error",
         )
     finally:

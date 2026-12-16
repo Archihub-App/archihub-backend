@@ -24,6 +24,7 @@ import logging
 from typing import Any
 
 from archihub.core.clock import utcnow
+from archihub.core.i18n import gettext as _
 
 logger = logging.getLogger(__name__)
 
@@ -117,15 +118,15 @@ def update_resource(resource_id: str, update: dict) -> tuple[dict, int]:
 
     object_id = _object_id(resource_id)
     if object_id is None:
-        return {"msg": "Invalid resource id"}, 400
+        return {"msg": _("Invalid resource id")}, 400
 
     post_type = update.get("post_type")
     if not post_type:
-        return {"msg": "The update must state the content type"}, 400
+        return {"msg": _("The update must state the content type")}, 400
 
     metadata = get_metadata(post_type)
     if not metadata:
-        return {"msg": "Unknown content type"}, 400
+        return {"msg": _("Unknown content type")}, 400
 
     body, errors = validate_fields(dict(update), metadata)
     if errors:
@@ -138,7 +139,7 @@ def update_resource(resource_id: str, update: dict) -> tuple[dict, int]:
     _mongo().update_record("resources", {"_id": object_id}, body)
     _call_hook("resource_update", {**body, "_id": str(resource_id)})
 
-    return {"msg": "Resource updated"}, 200
+    return {"msg": _("Resource updated")}, 200
 
 
 # ---------------------------------------------------------------------------

@@ -208,7 +208,7 @@ class AnthropicDialect:
                 detail, code = errors._unpack(payload)
                 raise errors.ProviderError(
                     errors.classify(provider_code=code, message=detail),
-                    detail or "The provider reported an error mid-stream",
+                    detail or _("The provider reported an error mid-stream"),
                     provider_code=code,
                 )
 

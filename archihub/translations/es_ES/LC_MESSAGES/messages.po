@@ -2453,3 +2453,125 @@ msgstr "Solo se puede asignar esta tarea a un editor"
 
 msgid "The assignee cannot edit this collection"
 msgstr "La persona asignada no puede editar esta colección"
+
+msgid "This provider dialect does not support image generation"
+msgstr "Este tipo de proveedor no permite generar imágenes"
+
+msgid "The provider did not return an image"
+msgstr "El proveedor no devolvió ninguna imagen"
+
+msgid "The provider did not return image bytes"
+msgstr "El proveedor no devolvió el contenido de la imagen"
+
+msgid "The provider did not return base64 image data"
+msgstr "El proveedor no devolvió la imagen en el formato esperado"
+
+msgid "The provider reported an error mid-stream"
+msgstr "El proveedor informó un error durante la respuesta"
+
+msgid "The provider returned a body that is not JSON"
+msgstr "El proveedor devolvió una respuesta que no se puede leer"
+
+msgid "The provider is unreachable"
+msgstr "No se pudo conectar con el proveedor"
+
+msgid "The request failed"
+msgstr "La solicitud falló"
+
+msgid "The request timed out"
+msgstr "La solicitud tardó demasiado"
+
+msgid "The stream timed out"
+msgstr "La respuesta del proveedor tardó demasiado"
+
+msgid "Prompt is required"
+msgstr "La instrucción es obligatoria"
+
+msgid "A model is required"
+msgstr "El modelo es obligatorio"
+
+msgid "Invalid username or password"
+msgstr "Usuario o contraseña incorrectos"
+
+msgid "Snap folders updated successfully"
+msgstr "Colecciones del recorte actualizadas correctamente"
+
+#, python-brace-format
+msgid "\"{field}\" is required"
+msgstr "\"{field}\" es obligatorio"
+
+#, python-brace-format
+msgid "\"{field}\" must be a list"
+msgstr "\"{field}\" debe ser una lista"
+
+#, python-brace-format
+msgid "\"{field}\" must be a string"
+msgstr "\"{field}\" debe ser un texto"
+
+#, python-brace-format
+msgid "Invalid option item at index {idx}"
+msgstr "La opción en la posición {idx} no es válida"
+
+#, python-brace-format
+msgid "Invalid role item at index {idx}"
+msgstr "El rol en la posición {idx} no es válido"
+
+msgid "Folder name is required"
+msgstr "El nombre de la colección es obligatorio"
+
+msgid "Folder name is too long"
+msgstr "El nombre de la colección es demasiado largo"
+
+msgid "Folder created successfully"
+msgstr "Colección creada correctamente"
+
+msgid "Folder updated successfully"
+msgstr "Colección actualizada correctamente"
+
+msgid "Folder deleted successfully"
+msgstr "Colección eliminada correctamente"
+
+msgid "A folder with this name already exists"
+msgstr "Ya existe una colección con este nombre"
+
+msgid "Folder not found"
+msgstr "Colección no encontrada"
+
+msgid "No changes provided"
+msgstr "No se indicaron cambios"
+
+msgid "Favorite folders updated successfully"
+msgstr "Colecciones del favorito actualizadas correctamente"
+
+msgid "Favorite not found"
+msgstr "Favorito no encontrado"
+
+msgid "Task deleted successfully"
+msgstr "Tarea eliminada correctamente"
+
+msgid "Notifications deactivated"
+msgstr "Notificaciones desactivadas"
+
+msgid "Notification not found"
+msgstr "Notificación no encontrada"
+
+msgid "Invalid notification ids"
+msgstr "Los identificadores de las notificaciones no son válidos"
+
+msgid "Invalid taskId"
+msgstr "El identificador de la tarea no es válido"
+
+msgid "Access rights"
+msgstr "Derechos de acceso"
+
+msgid "Invalid resource id"
+msgstr "El identificador del recurso no es válido"
+
+msgid "The update must state the content type"
+msgstr "La actualización debe indicar el tipo de contenido"
+
+msgid "Unknown content type"
+msgstr "Tipo de contenido desconocido"
+
+msgid "Resource updated"
+msgstr "Recurso actualizado"

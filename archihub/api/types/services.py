@@ -367,7 +367,7 @@ def get_form_by_slug(slug: str):
 
         access_field = {
             "name": "accessRights",
-            "label": "Derechos de acceso",
+            "label": _("Access rights"),
             "required": True,
             "destiny": "accessRights",
             "options": _get_access_rights().get("options", []),

@@ -22,6 +22,7 @@ from collections.abc import Iterator
 import httpx
 
 from archihub.api.aiservices import errors
+from archihub.core.i18n import gettext as _
 
 logger = logging.getLogger(__name__)
 
@@ -110,9 +111,13 @@ def request_json(
                 method, url, headers=headers, json=json_body, timeout=timeout or DEFAULT_TIMEOUT
             )
         except httpx.TimeoutException as exc:
-            last = errors.ProviderError(errors.Reason.TIMEOUT, str(exc) or "The request timed out")
+            logger.info("Request to %s timed out: %s", url, exc)
+            last = errors.ProviderError(errors.Reason.TIMEOUT, _("The request timed out"))
         except httpx.HTTPError as exc:
-            last = errors.ProviderError(errors.Reason.UNAVAILABLE, str(exc) or "The provider is unreachable")
+            logger.info("Request to %s failed: %s", url, exc)
+            last = errors.ProviderError(
+                errors.Reason.UNAVAILABLE, _("The provider is unreachable")
+            )
         else:
             if response.status_code < 400:
                 return _decode(response)
@@ -129,7 +134,7 @@ def request_json(
         )
         time.sleep(delay)
 
-    raise last or errors.ProviderError(errors.Reason.UNKNOWN, "The request failed")
+    raise last or errors.ProviderError(errors.Reason.UNKNOWN, _("The request failed"))
 
 
 def _decode(response: httpx.Response) -> dict:
@@ -137,7 +142,7 @@ def _decode(response: httpx.Response) -> dict:
         payload = response.json()
     except ValueError:
         raise errors.ProviderError(
-            errors.Reason.UNKNOWN, "The provider returned a body that is not JSON"
+            errors.Reason.UNKNOWN, _("The provider returned a body that is not JSON")
         ) from None
     return payload if isinstance(payload, dict) else {"data": payload}
 
@@ -182,10 +187,12 @@ def stream_lines(
                 if line:
                     yield line
     except httpx.TimeoutException as exc:
-        raise errors.ProviderError(errors.Reason.TIMEOUT, str(exc) or "The stream timed out") from None
+        logger.info("Stream from %s timed out: %s", url, exc)
+        raise errors.ProviderError(errors.Reason.TIMEOUT, _("The stream timed out")) from None
     except httpx.HTTPError as exc:
+        logger.info("Stream from %s failed: %s", url, exc)
         raise errors.ProviderError(
-            errors.Reason.UNAVAILABLE, str(exc) or "The provider is unreachable"
+            errors.Reason.UNAVAILABLE, _("The provider is unreachable")
         ) from None
 
 

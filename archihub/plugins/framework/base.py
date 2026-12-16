@@ -46,7 +46,9 @@ from archihub.core.security.jwt import (
 logger = logging.getLogger(__name__)
 
 #: Keys whose string values are shown to a user and so get translated.
-TRANSLATABLE_KEYS = frozenset({"name", "label", "title", "text", "description", "placeholder"})
+TRANSLATABLE_KEYS = frozenset(
+    {"name", "label", "title", "text", "description", "placeholder", "instructions"}
+)
 
 SETTINGS_ROLES = ("admin", "processing")
 

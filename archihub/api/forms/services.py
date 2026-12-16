@@ -31,7 +31,8 @@ COLLECTION = "forms"
 
 ACCESS_RIGHTS_FIELD = {
     "name": "accessRights",
-    "label": "Derechos de acceso",
+    # A message id, translated when the form is read.
+    "label": "Access rights",
     "required": True,
     "destiny": "accessRights",
     "type": "select",
@@ -149,7 +150,7 @@ def get_by_slug(slug: str) -> tuple[dict, int]:
         if not form:
             return {"msg": _("Form not found")}, 404
 
-        field = dict(ACCESS_RIGHTS_FIELD)
+        field = {**ACCESS_RIGHTS_FIELD, "label": _(ACCESS_RIGHTS_FIELD["label"])}
         list_id = _get_access_rights_id()
         if list_id:
             field["list"] = list_id
