@@ -752,6 +752,29 @@ def _may_see_favorite(collection: str, target: dict, username: str) -> bool:
     )
 
 
+def _visible_favorites(collection: str, targets: list[dict], username: str) -> list[dict]:
+    """Those of ``targets`` that :func:`_may_see_favorite` admits, read in bulk."""
+    if collection == "records":
+        from archihub.api.records.access import visible_records
+
+        return visible_records(username, targets, has_role(username, "admin"))
+
+    if collection == "resources":
+        from archihub.api.resources.access import governing_access_rights
+
+        # Resolved here for all of them, so the check reads no ancestor again.
+        rights = governing_access_rights(targets)
+        return [
+            target
+            for target, right in zip(targets, rights)
+            if _may_see_favorite(
+                collection, {**target, "accessRights": right, "parents": []}, username
+            )
+        ]
+
+    return [target for target in targets if _may_see_favorite(collection, target, username)]
+
+
 def set_favorite(username: str, body: dict) -> tuple[dict, int]:
     from bson.objectid import ObjectId
 
@@ -925,17 +948,20 @@ def get_favorites(username: str, body: dict) -> tuple[dict | list, int]:
         sort = [("name", 1)]
         filters = {"_id": {"$in": object_ids}, "user": username}
     else:
-        fields = {"name": 1, "displayName": 1}
+        fields = {
+            "name": 1, "displayName": 1, "accessRights": 1, "parent": 1,
+            "temporary": 1, "createdBy": 1, "updatedBy": 1,
+        }
         sort = [("name", 1)]
         filters = {"_id": {"$in": object_ids}}
 
     # Checked before paging, so the total and the pages cover the same favourites:
     # the ones the caller may still open.
-    records = [
-        record
-        for record in mongo.get_all_records(collection, filters, fields=fields, sort=sort)
-        if _may_see_favorite(collection, record, username)
-    ]
+    records = _visible_favorites(
+        collection,
+        list(mongo.get_all_records(collection, filters, fields=fields, sort=sort)),
+        username,
+    )
     total = len(records)
     if not body.get("all"):
         records = records[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
@@ -945,7 +971,10 @@ def get_favorites(username: str, body: dict) -> tuple[dict | list, int]:
     for record in records:
         record_id = str(record.pop("_id"))
         # Read for the check above, not part of the answer.
-        for key in ("status", "accessRights", "parents", "user"):
+        for key in (
+            "status", "accessRights", "parents", "user",
+            "parent", "temporary", "createdBy", "updatedBy",
+        ):
             record.pop(key, None)
         fav_entry = by_id.get(record_id) or {}
         record["id"] = record_id

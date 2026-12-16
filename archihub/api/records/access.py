@@ -44,14 +44,20 @@ def holds(username: str, required) -> bool:
     return required in held
 
 
-def may_view_record(username: str | None, record: dict, is_admin: bool) -> bool:
+def may_view_record(
+    username: str | None, record: dict, is_admin: bool, *, parent_permits=None
+) -> bool:
     """Whether this caller may see a record and its derivatives.
 
     Administrators may. Everyone else must hold the record's own access right,
     if it declares one, **and** the effective right of every resource it is
     filed under - a file reachable from a reserved series is reserved, however
     it was reached. A ``None`` caller holds no right at all.
+
+    ``parent_permits`` answers for one containing resource in place of reading
+    it, for a caller that has already loaded them: see :func:`visible_records`.
     """
+    parent_permits = parent_permits or _parent_permits
     if is_admin:
         return True
 
@@ -64,7 +70,51 @@ def may_view_record(username: str | None, record: dict, is_admin: bool) -> bool:
     if not holds(username, record.get("accessRights")):
         return False
 
-    return all(_parent_permits(username, parent) for parent in _containing_parents(record))
+    return all(parent_permits(username, parent) for parent in _containing_parents(record))
+
+
+def visible_records(username: str | None, records: list[dict], is_admin: bool) -> list[dict]:
+    """Those of ``records`` that :func:`may_view_record` admits, in order.
+
+    The resources they are filed under, and the ancestors of those, are each
+    read in one query however many records there are. Each record needs
+    ``accessRights``, ``parent``, ``temporary``, ``createdBy`` and ``updatedBy``.
+    """
+    from bson.objectid import ObjectId
+
+    from archihub.api.resources.access import governing_access_rights
+
+    if is_admin:
+        return records
+
+    ids = {
+        str(parent["id"])
+        for record in records
+        for parent in _containing_parents(record)
+        if isinstance(parent, dict) and ObjectId.is_valid(str(parent.get("id")))
+    }
+    resources = (
+        list(
+            _mongo().get_all_records(
+                "resources",
+                {"_id": {"$in": [ObjectId(one) for one in ids]}},
+                fields={"accessRights": 1, "parents": 1},
+            )
+        )
+        if ids
+        else []
+    )
+    rights = {
+        str(resource["_id"]): right
+        for resource, right in zip(resources, governing_access_rights(resources))
+    }
+
+    def permits(caller, parent) -> bool:
+        # A parent that cannot be resolved neither grants nor denies.
+        parent_id = parent.get("id") if isinstance(parent, dict) else None
+        return holds(caller, rights.get(str(parent_id)))
+
+    return [r for r in records if may_view_record(username, r, False, parent_permits=permits)]
 
 
 def is_public(record: dict) -> bool:
