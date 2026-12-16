@@ -906,8 +906,6 @@ def get_favorites(username: str, body: dict) -> tuple[dict | list, int]:
     elif body.get("unassigned"):
         favorites = [f for f in favorites if not (f.get("folders") or [])]
 
-    total = len(favorites)
-
     object_ids = []
     for favorite in favorites:
         try:
@@ -931,19 +929,20 @@ def get_favorites(username: str, body: dict) -> tuple[dict | list, int]:
         sort = [("name", 1)]
         filters = {"_id": {"$in": object_ids}}
 
-    limit = 0 if body.get("all") else PAGE_SIZE
-    skip = 0 if body.get("all") else page * PAGE_SIZE
-    records = list(
-        mongo.get_all_records(
-            collection, filters, limit=limit, skip=skip, fields=fields, sort=sort
-        )
-    )
+    # Checked before paging, so the total and the pages cover the same favourites:
+    # the ones the caller may still open.
+    records = [
+        record
+        for record in mongo.get_all_records(collection, filters, fields=fields, sort=sort)
+        if _may_see_favorite(collection, record, username)
+    ]
+    total = len(records)
+    if not body.get("all"):
+        records = records[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
 
     by_id = {str(f.get("id")): f for f in favorites}
     resolved = []
     for record in records:
-        if not _may_see_favorite(collection, record, username):
-            continue
         record_id = str(record.pop("_id"))
         # Read for the check above, not part of the answer.
         for key in ("status", "accessRights", "parents", "user"):

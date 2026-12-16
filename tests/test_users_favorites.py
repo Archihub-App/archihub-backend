@@ -27,7 +27,7 @@ class FakeMongo:
 
     def get_all_records(self, collection, filters=None, sort=None, limit=0, skip=0, fields=None):
         self.queried.append((collection, filters))
-        return list(self.collections.get(collection, []))
+        return [dict(row) for row in self.collections.get(collection, [])]
 
     def count(self, collection, filters=None):
         return len(self.collections.get(collection, []))
@@ -333,3 +333,25 @@ def test_get_favorites_returns_post_type(mongo):
 
     assert status == 200
     assert payload["results"][0]["post_type"] == "documento"
+
+
+def test_the_total_and_the_pages_count_only_what_the_caller_may_open(mongo, monkeypatch):
+    monkeypatch.setattr(
+        services, "_may_see_favorite",
+        lambda collection, target, user: target.get("accessRights") is None,
+    )
+    ids = [ObjectId() for _ in range(services.PAGE_SIZE + 5)]
+    mongo.records["users"] = {"favorites": [{"type": "resources", "id": str(i)} for i in ids]}
+    mongo.collections["resources"] = [
+        {"_id": i, "accessRights": "reserved" if n < 3 else None} for n, i in enumerate(ids)
+    ]
+
+    first, _status = services.get_favorites("alice", {"type": "resources", "page": 0})
+    second, _status = services.get_favorites("alice", {"type": "resources", "page": 1})
+    everything, _status = services.get_favorites("alice", {"type": "resources", "all": True})
+
+    assert first["total"] == second["total"] == everything["total"] == len(ids) - 3
+    assert len(first["results"]) == services.PAGE_SIZE
+    assert [r["id"] for r in first["results"] + second["results"]] == [
+        r["id"] for r in everything["results"]
+    ]
