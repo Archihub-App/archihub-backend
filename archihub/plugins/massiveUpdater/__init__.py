@@ -19,6 +19,7 @@ editing the same resource could not.
 from __future__ import annotations
 
 import logging
+from numbers import Integral
 from typing import Any
 
 from celery import shared_task
@@ -175,6 +176,21 @@ class ImportRefused(Exception):
     """A row, or the whole file, cannot be imported. The message is for the report."""
 
 
+def _report_row(row: dict) -> dict:
+    """One line of the report, under headers in the language of the instance.
+
+    The row is numbered as the spreadsheet numbers it: the first one under the
+    header is 2.
+    """
+    headers = {
+        "index": _("Row"), "id": _("Identifier"), "error": _("Error"), "status": _("Status"),
+    }
+    values = dict(row)
+    if isinstance(values.get("index"), Integral):
+        values["index"] += 2
+    return {headers[key]: value for key, value in values.items()}
+
+
 def _reason(exc: Exception) -> str:
     """What the report says about a failure. An unexpected one only goes to the log."""
     if isinstance(exc, ImportRefused):
@@ -206,7 +222,11 @@ def update_task(path: str, overwrite: bool, user: str) -> str:
     directory = export.user_export_directory(user)
     # The report goes beside the inventories, which is where the download route looks.
     filename = export.write_workbook(
-        directory, {_("Errors"): errors or [{}], _("Report"): applied or [{}]}
+        directory,
+        {
+            _("Errors"): [_report_row(error) for error in errors] or [{}],
+            _("Report"): [_report_row(row) for row in applied] or [{}],
+        },
     )
     logger.info("Import finished: %d applied, %d errors", len(applied), len(errors))
     return f"/{user}/inventoryMaker/{filename}"

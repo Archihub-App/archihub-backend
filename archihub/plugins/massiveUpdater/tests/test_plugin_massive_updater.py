@@ -174,3 +174,12 @@ def test_the_report_explains_a_refusal_and_hides_an_unexpected_error(monkeypatch
 
     assert massive._reason(refused.value) == "ayer no es una fecha"
     assert massive._reason(KeyError("/srv/secret")) == "No se pudo procesar la fila"
+
+
+def test_the_report_has_spanish_headers_and_spreadsheet_row_numbers(monkeypatch):
+    monkeypatch.setattr("archihub.core.i18n.get_locale", lambda: "es_ES")
+
+    assert massive._report_row({"index": 1, "id": "x", "error": "e"}) == {
+        "Fila": 3, "Identificador": "x", "Error": "e",
+    }
+    assert massive._report_row({"index": "-", "id": "x"})["Fila"] == "-"
