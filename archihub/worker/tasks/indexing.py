@@ -152,9 +152,12 @@ def index_resources_task(body: dict | None = None) -> str:
 
     message = _("Indexing finished for %(count)s resources", count=indexed)
     if failed or skipped:
-        # Appended rather than replacing the message, so the string an operator
-        # is used to seeing is still the first thing they read.
-        message = f"{message} ({failed} failed, {skipped} skipped)"
+        message = _(
+            "Indexing finished for %(count)s resources (%(failed)s failed, %(skipped)s skipped)",
+            count=indexed,
+            failed=failed,
+            skipped=skipped,
+        )
         logger.warning("Indexing run finished with %d failures and %d skipped", failed, skipped)
     return message
 

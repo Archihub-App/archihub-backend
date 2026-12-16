@@ -126,7 +126,7 @@ def test_a_definition_sheet_needs_its_permission(monkeypatch, sheet):
     monkeypatch.setattr(massive, "_rows", lambda *a, **k: pd.DataFrame([{}]))
     monkeypatch.setattr(users, "has_permission", lambda user, point: False)
 
-    with pytest.raises(PermissionError):
+    with pytest.raises(massive.ImportRefused):
         massive._import_workbook("x.xlsx", "processor", False, [], [])
 
 
@@ -163,3 +163,14 @@ def test_a_form_field_keeps_its_full_definition():
                      "definition": json.dumps(field)})
 
     assert massive._form_field(row) == field
+
+
+def test_the_report_explains_a_refusal_and_hides_an_unexpected_error(monkeypatch):
+    """Both in the language of the instance."""
+    monkeypatch.setattr("archihub.core.i18n.get_locale", lambda: "es_ES")
+
+    with pytest.raises(massive.ImportRefused) as refused:
+        massive._parse_date("ayer")
+
+    assert massive._reason(refused.value) == "ayer no es una fecha"
+    assert massive._reason(KeyError("/srv/secret")) == "No se pudo procesar la fila"

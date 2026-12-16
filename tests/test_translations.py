@@ -87,6 +87,28 @@ def test_every_message_has_a_spanish_text():
     assert missing == []
 
 
+def test_no_answer_is_a_fixed_text():
+    """A ``msg`` or ``error`` somebody reads goes through ``_()``.
+
+    The test-control routes answer a test runner, never a person.
+    """
+    fixed = [
+        f"{path.relative_to(ROOT)}:{value.lineno} {ast.unparse(value)}"
+        for path in _sources()
+        if "test_control" not in path.name and "testcontrol" not in path.name
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Dict)
+        for key, value in zip(node.keys, node.values)
+        if isinstance(key, ast.Constant)
+        and key.value in ("msg", "error")
+        and (
+            isinstance(value, ast.JoinedStr)
+            or (isinstance(value, ast.Constant) and " " in str(value.value))
+        )
+    ]
+    assert fixed == []
+
+
 def test_every_permission_point_has_a_spanish_text():
     spanish = _catalogue("es_ES")
     texts = [

@@ -92,9 +92,11 @@ def index_shapes(body: dict | None = None) -> str:
         failed += len(failures)
         indexed += len(documents) - len(failures)
 
-    message = _("Indexing finished for %(count)s resources", count=indexed)
+    message = _("Indexing finished for %(count)s places", count=indexed)
     if failed:
-        message = f"{message} ({failed} failed)"
+        message = _(
+            "Indexing finished for %(count)s places (%(failed)s failed)", count=indexed, failed=failed
+        )
         logger.warning("Shape indexing finished with %d failures", failed)
     return message
 

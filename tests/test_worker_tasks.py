@@ -437,7 +437,7 @@ def test_a_rejected_shape_is_reported(stubbed):
 
     result = geometries.index_shapes()
 
-    assert "1 resources" in result and "1 failed" in result
+    assert "1 places" in result and "1 failed" in result
 
 
 def test_shape_paging_covers_everything_once(stubbed, monkeypatch):

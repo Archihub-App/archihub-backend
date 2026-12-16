@@ -171,6 +171,18 @@ class MassiveUpdater(ArchiPlugin):
 # ---------------------------------------------------------------------------
 
 
+class ImportRefused(Exception):
+    """A row, or the whole file, cannot be imported. The message is for the report."""
+
+
+def _reason(exc: Exception) -> str:
+    """What the report says about a failure. An unexpected one only goes to the log."""
+    if isinstance(exc, ImportRefused):
+        return str(exc)[:300]
+    logger.error("A spreadsheet row could not be imported", exc_info=exc)
+    return _("The row could not be processed")
+
+
 @shared_task(ignore_result=False, name=TASK_UPDATE)
 def update_task(path: str, overwrite: bool, user: str) -> str:
     """Import a spreadsheet and write a report of what happened.
@@ -187,14 +199,14 @@ def update_task(path: str, overwrite: bool, user: str) -> str:
         _import_workbook(path, user, overwrite, applied, errors)
     except Exception as exc:
         logger.exception("Spreadsheet import failed outright")
-        errors.append({"index": "-", "id": "-", "error": str(exc)[:300]})
+        errors.append({"index": "-", "id": "-", "error": _reason(exc)})
     finally:
         filestore.remove_quietly(path)
 
     directory = export.user_export_directory(user)
     # The report goes beside the inventories, which is where the download route looks.
     filename = export.write_workbook(
-        directory, {"Errores": errors or [{}], "Reporte": applied or [{}]}
+        directory, {_("Errors"): errors or [{}], _("Report"): applied or [{}]}
     )
     logger.info("Import finished: %d applied, %d errors", len(applied), len(errors))
     return f"/{user}/inventoryMaker/{filename}"
@@ -210,20 +222,22 @@ def _import_workbook(path: str, user: str, overwrite: bool, applied: list, error
         if sheet in present:
             break
     else:
-        raise ValueError(
-            f"The workbook has none of the expected sheets ({', '.join(SHEET_ORDER)})"
+        raise ImportRefused(
+            _("The workbook has none of the expected sheets: {sheets}", sheets=", ".join(SHEET_ORDER))
         )
 
     frame = _rows(workbook, sheet)
     if len(frame) > MAX_ROWS:
-        raise ValueError(f"The workbook has {len(frame)} rows; the limit is {MAX_ROWS}")
+        raise ImportRefused(
+            _("The workbook has {count} rows and the limit is {limit}", count=len(frame), limit=MAX_ROWS)
+        )
 
     point = SHEET_PERMISSIONS.get(sheet)
     if point is not None:
         from archihub.api.users.services import has_permission
 
         if not has_permission(user, point):
-            raise PermissionError(f"You may not import the {sheet} sheet")
+            raise ImportRefused(_("You may not import the sheet {sheet}", sheet=sheet))
 
     if sheet == "Recursos":
         _import_resources(frame, user, overwrite, applied, errors)
@@ -286,25 +300,25 @@ def _import_resources(frame, user: str, overwrite: bool, applied: list, errors: 
                     },
                 )
                 if not existing:
-                    errors.append({"index": index, "id": resource_id, "error": "Resource not found"})
+                    errors.append({"index": index, "id": resource_id, "error": _("Resource not found")})
                     continue
                 post_type = existing["post_type"]
             else:
                 post_type = _cell(row, "post_type")
                 if not post_type:
-                    errors.append({"index": index, "id": "", "error": "No content type given"})
+                    errors.append({"index": index, "id": "", "error": _("No content type was specified")})
                     continue
 
             metadata = types_services.get_metadata(post_type)
             if not metadata:
-                errors.append({"index": index, "id": resource_id or "", "error": "Unknown content type"})
+                errors.append({"index": index, "id": resource_id or "", "error": _("Unknown content type")})
                 continue
 
             update = _resource_update(row, metadata.get("fields") or [], post_type, overwrite, errors, index)
 
             parent = _resolve_parent(row, user)
             if parent is _UNRESOLVED:
-                errors.append({"index": index, "id": resource_id or "", "error": "Parent not found"})
+                errors.append({"index": index, "id": resource_id or "", "error": _("The parent resource was not found")})
                 continue
             if parent is not None:
                 update["parent"] = [parent]
@@ -331,10 +345,10 @@ def _import_resources(frame, user: str, overwrite: bool, applied: list, errors: 
                 errors.append({"index": index, "id": resource_id or "", "error": str(payload.get("msg"))[:300]})
                 continue
 
-            applied.append({"id": str(resource_id or payload.get("_id", "")), "status": "Actualizado"})
+            applied.append({"id": str(resource_id or payload.get("_id", "")), "status": _("Updated")})
         except Exception as exc:
             logger.warning("Row %s failed", index, exc_info=True)
-            errors.append({"index": index, "id": str(_cell(row, "id") or ""), "error": str(exc)[:300]})
+            errors.append({"index": index, "id": str(_cell(row, "id") or ""), "error": _reason(exc)})
 
 
 def _merged_body(existing: dict, update: dict) -> dict:
@@ -413,12 +427,12 @@ def _resource_update(row, fields: list[dict], post_type: str, overwrite: bool, e
                 if geocoded is None:
                     errors.append(
                         {"index": index, "id": str(_cell(row, "id") or ""),
-                         "error": f"Could not resolve coordinates for: {value}"}
+                         "error": _("No coordinates were found for {place}", place=value)}
                     )
                     continue
                 set_value_by_path(update, destiny, [{"coordinates": geocoded}])
         except Exception as exc:
-            errors.append({"index": index, "id": str(_cell(row, "id") or ""), "error": str(exc)[:300]})
+            errors.append({"index": index, "id": str(_cell(row, "id") or ""), "error": _reason(exc)})
 
     return update
 
@@ -434,7 +448,10 @@ def _parse_date(value):
     text = str(value).strip()
     if len(text) == 4 and text.isdigit():
         text = f"{text}-01-01"
-    return parser.parse(text)
+    try:
+        return parser.parse(text)
+    except (ValueError, OverflowError) as exc:
+        raise ImportRefused(_("{value} is not a date", value=text)) from exc
 
 
 def _resolve_options(field: dict, value, errors: list, index) -> list | None:
@@ -453,7 +470,7 @@ def _resolve_options(field: dict, value, errors: list, index) -> list | None:
 
     listing, status = get_list(str(list_id))
     if status != 200:
-        raise ValueError(f"Unknown vocabulary {list_id}")
+        raise ImportRefused(_("The list {id} does not exist", id=list_id))
 
     options = listing.get("options") or []
     by_id = {str(o.get("id")): str(o.get("id")) for o in options if o.get("id")}
@@ -469,7 +486,9 @@ def _resolve_options(field: dict, value, errors: list, index) -> list | None:
         elif term in by_term:
             resolved.append(by_term[term])
         else:
-            raise ValueError(f"Option {term!r} is not in vocabulary {list_id}")
+            raise ImportRefused(
+                _("{term} is not an option of the list {name}", term=term, name=listing.get("name") or list_id)
+            )
 
     return resolved or None
 
@@ -575,7 +594,7 @@ def _import_types(frame, user: str, applied: list, errors: list) -> None:
             found = types_services.get_by_slug(str(slug)) if slug else None
             existing = found if isinstance(found, dict) else None
             if not existing and not has_permission(user, "types.create"):
-                errors.append({"index": index, "id": identifier or slug, "error": "Not authorised to create types"})
+                errors.append({"index": index, "id": identifier or slug, "error": _("You do not have sufficient permissions")})
                 continue
             if existing:
                 payload, status = types_services.update_by_slug(
@@ -589,9 +608,9 @@ def _import_types(frame, user: str, applied: list, errors: list) -> None:
             if status != expected:
                 errors.append({"index": index, "id": identifier or slug, "error": str(payload.get("msg"))[:300]})
                 continue
-            applied.append({"id": identifier or slug, "status": "Actualizado"})
+            applied.append({"id": identifier or slug, "status": _("Updated")})
         except Exception as exc:
-            errors.append({"index": index, "id": identifier or slug, "error": str(exc)[:300]})
+            errors.append({"index": index, "id": identifier or slug, "error": _reason(exc)})
 
 
 def _import_forms(frame, fields_frame, user: str, applied: list, errors: list) -> None:
@@ -625,9 +644,9 @@ def _import_forms(frame, fields_frame, user: str, applied: list, errors: list) -
             if status != expected:
                 errors.append({"index": index, "id": slug, "error": str(payload.get("msg"))[:300]})
                 continue
-            applied.append({"id": slug, "status": "Actualizado"})
+            applied.append({"id": slug, "status": _("Updated")})
         except Exception as exc:
-            errors.append({"index": index, "id": slug, "error": str(exc)[:300]})
+            errors.append({"index": index, "id": slug, "error": _reason(exc)})
 
 
 def _form_field(row) -> dict:
@@ -682,9 +701,9 @@ def _import_lists(frame, user: str, applied: list, errors: list) -> None:
             if status != expected:
                 errors.append({"index": index, "id": identifier, "error": str(payload.get("msg"))[:300]})
                 continue
-            applied.append({"id": identifier, "status": "Actualizado"})
+            applied.append({"id": identifier, "status": _("Updated")})
         except Exception as exc:
-            errors.append({"index": index, "id": identifier, "error": str(exc)[:300]})
+            errors.append({"index": index, "id": identifier, "error": _reason(exc)})
 
 
 def _json_list(value: Any) -> list:
@@ -710,7 +729,7 @@ def _object_id(value, *, quiet: bool = False):
     except (InvalidId, TypeError):
         if quiet:
             return None
-        raise ValueError(f"Not an identifier: {value!r}")
+        raise ImportRefused(_("{value} is not a valid identifier", value=value))
 
 
 plugin_info = {

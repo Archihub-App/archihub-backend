@@ -2575,3 +2575,51 @@ msgstr "Tipo de contenido desconocido"
 
 msgid "Resource updated"
 msgstr "Recurso actualizado"
+
+msgid "Updated"
+msgstr "Actualizado"
+
+msgid "Errors"
+msgstr "Errores"
+
+msgid "Report"
+msgstr "Reporte"
+
+msgid "The parent resource was not found"
+msgstr "No se encontró el recurso padre"
+
+msgid "No coordinates were found for {place}"
+msgstr "No se encontraron coordenadas para {place}"
+
+msgid "The workbook has none of the expected sheets: {sheets}"
+msgstr "El archivo no tiene ninguna de las hojas esperadas: {sheets}"
+
+msgid "The workbook has {count} rows and the limit is {limit}"
+msgstr "El archivo tiene {count} filas y el límite es {limit}"
+
+msgid "You may not import the sheet {sheet}"
+msgstr "No puede importar la hoja {sheet}"
+
+msgid "The list {id} does not exist"
+msgstr "La lista {id} no existe"
+
+msgid "{term} is not an option of the list {name}"
+msgstr "{term} no es una opción de la lista {name}"
+
+msgid "{value} is not a valid identifier"
+msgstr "{value} no es un identificador válido"
+
+msgid "{value} is not a date"
+msgstr "{value} no es una fecha"
+
+msgid "The row could not be processed"
+msgstr "No se pudo procesar la fila"
+
+msgid "Indexing finished for %(count)s resources (%(failed)s failed, %(skipped)s skipped)"
+msgstr "Indexación finalizada para %(count)s recursos (%(failed)s con error, %(skipped)s omitidos)"
+
+msgid "Indexing finished for %(count)s places"
+msgstr "Indexación finalizada para %(count)s lugares"
+
+msgid "Indexing finished for %(count)s places (%(failed)s failed)"
+msgstr "Indexación finalizada para %(count)s lugares (%(failed)s con error)"
