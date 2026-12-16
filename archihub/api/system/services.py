@@ -973,8 +973,8 @@ def get_plugins() -> tuple[dict, int]:
             plugins.append(
                 {
                     "slug": slug,
-                    "name": info.get("name", slug),
-                    "description": info.get("description", ""),
+                    "name": _(info.get("name") or slug),
+                    "description": _(info.get("description") or ""),
                     "version": info.get("version"),
                     "author": info.get("author"),
                     "active": slug in active,

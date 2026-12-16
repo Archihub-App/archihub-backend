@@ -196,3 +196,21 @@ def test_activation_state_is_reported_per_plugin(plugins):
 )
 def test_screen_list_never_hands_the_frontend_something_it_cannot_render(declared, expected):
     assert services._screen_list(declared) == expected
+
+
+@pytest.mark.parametrize(
+    ("locale", "name"), [("en", "File processing"), ("es_ES", "Procesamiento de archivos")]
+)
+def test_the_name_is_shown_in_the_language_of_the_instance(
+    plugins, tmp_path, monkeypatch, locale, name
+):
+    """And a plugin with no description keeps an empty one."""
+    monkeypatch.setattr("archihub.core.i18n.get_locale", lambda: locale)
+    (tmp_path / "filesProcessing" / "__init__.py").write_text(
+        'plugin_info = {"name": "Procesamiento de archivos"}\n\n\ndef build():\n    return object()\n'
+    )
+
+    listing = _listing(services.get_plugins()[0])
+
+    assert listing["filesProcessing"]["name"] == name
+    assert listing["liquidText"]["description"] == ""

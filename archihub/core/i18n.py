@@ -171,8 +171,11 @@ def gettext(message: str, **variables: object) -> str:
     """Translate ``message`` into the instance locale.
 
     Keyword arguments are interpolated in whichever placeholder style the
-    message uses - see ``interpolate``.
+    message uses - see ``interpolate``. An empty message stays empty: a catalogue
+    keeps its own header under that key.
     """
+    if not message:
+        return ""
     return interpolate(_get_translations(get_locale()).gettext(message), variables)
 
 
