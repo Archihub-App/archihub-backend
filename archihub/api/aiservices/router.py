@@ -513,7 +513,8 @@ def ask_assistant(
         handler = assistant.plugin_handler(body.get("type"))
         if handler is not None:
             provider, _model = assistant.provider_and_model(body)
-            return handler(body, provider, current_user.username)
+            result = handler(body, provider, current_user.username)
+            return result if isinstance(result, Response) else _respond((result, 200))
 
         if assistant.wants_stream(body):
             return streaming.plain_response(assistant.stream(body, current_user.username))

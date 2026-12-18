@@ -21,8 +21,13 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from archihub.core.i18n import gettext as _
+from archihub.core.logging import REQUEST_ID_HEADER
+from archihub.core.settings import get_settings
 
 logger = logging.getLogger(__name__)
+
+#: Response headers a page on another origin may read.
+CORS_EXPOSED_HEADERS = ["Content-Disposition", REQUEST_ID_HEADER]
 
 
 class BusinessError(Exception):
@@ -101,6 +106,35 @@ class RateLimitError(BusinessError):
     status_code = status.HTTP_429_TOO_MANY_REQUESTS
 
 
+def _outer_headers(request: Request) -> dict[str, str]:
+    """The headers the middleware adds, for a response written outside it.
+
+    The handler for an unexpected exception runs outside every middleware. A
+    browser hides a response without CORS headers from the page that asked for
+    it, so this answer must carry the same ones as any other.
+    """
+    headers: dict[str, str] = {}
+    request_id = getattr(request.state, "request_id", None)
+    if request_id:
+        headers[REQUEST_ID_HEADER] = request_id
+
+    origin = request.headers.get("origin")
+    if not origin:
+        return headers
+
+    allowed = get_settings().cors_origins
+    if not isinstance(allowed, list):
+        headers["Access-Control-Allow-Origin"] = "*"
+    elif origin in allowed:
+        headers["Access-Control-Allow-Origin"] = origin
+        headers["Access-Control-Allow-Credentials"] = "true"
+        headers["Vary"] = "Origin"
+    else:
+        return headers
+    headers["Access-Control-Expose-Headers"] = ", ".join(CORS_EXPOSED_HEADERS)
+    return headers
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Install the handlers that produce the ``{"msg": ...}`` envelope."""
 
@@ -152,4 +186,5 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={"msg": _("An unexpected error occurred")},
+            headers=_outer_headers(request),
         )

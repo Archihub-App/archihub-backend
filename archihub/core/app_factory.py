@@ -20,7 +20,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from archihub import __version__
-from archihub.core.errors import register_exception_handlers
+from archihub.core.errors import CORS_EXPOSED_HEADERS, register_exception_handlers
 from archihub.core.logging import RequestIdMiddleware, configure_logging
 from archihub.core.settings import Settings, get_settings, secret_warnings
 
@@ -325,7 +325,7 @@ def _register_middleware(app: FastAPI, settings: Settings) -> None:
         allow_credentials=isinstance(origins, list),
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["Content-Disposition", "X-Request-ID"],
+        expose_headers=CORS_EXPOSED_HEADERS,
     )
 
 

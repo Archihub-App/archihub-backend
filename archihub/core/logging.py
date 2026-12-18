@@ -156,6 +156,9 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
         incoming = request.headers.get(REQUEST_ID_HEADER)
         request_id = incoming or uuid.uuid4().hex
         token = request_id_var.set(request_id)
+        # Kept on the request too: the handler for an unexpected exception runs
+        # after the contextvar is reset.
+        request.state.request_id = request_id
         started = time.perf_counter()
         try:
             response = await call_next(request)
