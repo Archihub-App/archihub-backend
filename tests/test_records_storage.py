@@ -34,9 +34,11 @@ class FakeMongo:
     def get_record(self, collection, filters=None, fields=None):
         if collection == "resources":
             return self.resources.get(str(filters.get("_id")))
-        if "hash" in (filters or {}):
-            return next((r for r in self.records if r["hash"] == filters["hash"]), None)
         return next((r for r in self.records if r["_id"] == filters.get("_id")), None)
+
+    def get_all_records(self, collection, filters=None, **kwargs):
+        assert set(filters) == {"hash", "temporary"} and filters["temporary"] == {"$ne": True}
+        return [r for r in self.records if r["hash"] == filters["hash"] and not r.get("temporary")]
 
     def insert_record(self, collection, record):
         self._next += 1
@@ -62,6 +64,8 @@ def mongo(monkeypatch, tmp_path):
     monkeypatch.setattr(storage, "_mongo", lambda: fake)
     monkeypatch.setattr(storage, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(storage, "_call_hook", lambda *a, **k: None)
+    fake.hidden = set()
+    monkeypatch.setattr(storage, "_may_reuse", lambda record, user: record["_id"] not in fake.hidden)
 
     settings = storage.get_settings()
     monkeypatch.setattr(settings, "original_files_path", str(tmp_path), raising=False)
@@ -257,7 +261,7 @@ def test_parent_order_is_stable(mongo):
         "status": storage.STATUS_UPLOADED,
     })
 
-    storage._add_parent(mongo.records[0], "d", {"post_type": "x", "parents": []}, "alice")
+    storage.add_parent(mongo.records[0], "d", {"post_type": "x", "parents": []}, "alice")
 
     _filters, update = mongo.updates[0]
     assert [p["id"] for p in update["parent"]] == ["a", "b", "c", "d"]
@@ -270,7 +274,7 @@ def test_a_parent_entry_without_an_id_does_not_crash_the_merge(mongo):
         "parents": [], "status": storage.STATUS_UPLOADED,
     })
 
-    storage._add_parent(mongo.records[0], "b", {"post_type": "x", "parents": []}, "alice")
+    storage.add_parent(mongo.records[0], "b", {"post_type": "x", "parents": []}, "alice")
 
     _filters, update = mongo.updates[0]
     assert [p["id"] for p in update["parent"]] == ["a", "b"]
@@ -423,3 +427,32 @@ def test_an_oversized_upload_is_refused_and_leaves_nothing(mongo, monkeypatch):
 
     assert mongo.records == []
     assert list(mongo.root.rglob("*.jpg")) == []
+
+
+def test_somebody_elses_staged_upload_is_never_attached(mongo):
+    """It is purged when its form is abandoned, and would take the file with it."""
+    storage.attach_files(RESOURCE_ID, [upload(b"same")], "alice")
+    mongo.records[0].update(temporary=True, status=storage.STATUS_TEMPORARY, createdBy="bob")
+
+    attached = storage.attach_files(RESOURCE_ID, [upload(b"same")], "alice")
+
+    assert attached[0]["id"] == "rec2"
+
+
+def test_a_file_the_uploader_cannot_see_is_stored_on_its_own(mongo):
+    storage.attach_files(RESOURCE_ID, [upload(b"same")], "bob")
+    mongo.hidden.add("rec1")
+
+    first = storage.attach_files(RESOURCE_ID, [upload(b"same")], "alice")
+    second = storage.attach_files(RESOURCE_ID, [upload(b"same")], "alice")
+
+    assert first[0]["id"] == second[0]["id"] == "rec2"
+    assert mongo.records[0]["parent"] == [{"id": RESOURCE_ID, "post_type": "carpeta"}]
+
+
+def test_a_malformed_tag_or_position_is_not_stored(mongo):
+    attached = storage.attach_files(
+        RESOURCE_ID, [upload(b"x", tag={"a": 1}, order="first")], "alice"
+    )
+
+    assert attached == [{"id": "rec1", "tag": "file"}]

@@ -49,6 +49,9 @@ class FakeMongo:
         rows = self.collections.get(collection, [])
         return next((r for r in rows if self._matches(r, filters)), None)
 
+    def get_all_records(self, collection, filters=None, **kwargs):
+        return [r for r in self.collections.get(collection, []) if self._matches(r, filters)]
+
     def insert_record(self, collection, record):
         document = {**record, "_id": record.get("_id") or ObjectId()}
         self.collections.setdefault(collection, []).append(document)

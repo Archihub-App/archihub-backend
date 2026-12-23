@@ -22,6 +22,12 @@ class FakeMongo:
                 return dict(row)
         return None
 
+    def get_all_records(self, collection, filters=None, **kwargs):
+        return [
+            dict(row) for row in self.rows
+            if all(_match(row.get(k), v) for k, v in filters.items())
+        ]
+
     def delete_record(self, collection, filters):
         self.deleted.append(filters)
 
@@ -43,7 +49,7 @@ def _staged(owner):
 def _quiet(monkeypatch, fake):
     monkeypatch.setattr(storage, "_mongo", lambda: fake)
     monkeypatch.setattr(storage, "_audit", lambda *a, **k: None, raising=False)
-    monkeypatch.setattr(storage, "_add_parent", lambda *a, **k: None)
+    monkeypatch.setattr(storage, "add_parent", lambda *a, **k: None)
 
 
 def test_another_users_staged_upload_is_not_attached(monkeypatch):

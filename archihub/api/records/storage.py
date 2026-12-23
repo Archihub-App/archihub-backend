@@ -59,6 +59,16 @@ def _now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
 
+def file_tag(value) -> str:
+    """The form field a file belongs to; anything but a text names none."""
+    return value if isinstance(value, str) and value else "file"
+
+
+def file_order(value) -> int | None:
+    """A file's position; anything but an integer is no position."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 @dataclass
 class IncomingFile:
     """One file to attach, from either of the two sources that exist.
@@ -76,6 +86,10 @@ class IncomingFile:
     path: str | None = None
     tag: str = "file"
     order: int | None = None
+
+    def __post_init__(self) -> None:
+        self.tag = file_tag(self.tag)
+        self.order = file_order(self.order)
 
     @classmethod
     def from_upload(cls, upload, tag: str = "file", order: int | None = None) -> "IncomingFile":
@@ -114,11 +128,27 @@ class UnsupportedFileType(Exception):
 # ---------------------------------------------------------------------------
 
 
-def get_by_hash(content_hash: str) -> dict | None:
-    """The existing record for this content, if there is one."""
+def reusable_record(
+    content_hash: str | None, user: str | None, *, revive: bool = False
+) -> dict | None:
+    """The permanent record already holding this content, if ``user`` may be given it.
+
+    A staged upload is never one: it belongs to whoever is still filling in a
+    form, and is purged when they leave it. With ``revive`` a retired record is
+    accepted when no live one is.
+    """
     if not content_hash:
         return None
-    return _mongo().get_record(COLLECTION, {"hash": content_hash})
+
+    held = list(
+        _mongo().get_all_records(COLLECTION, {"hash": content_hash, "temporary": {"$ne": True}})
+    )
+    for record in held:
+        if record.get("status") != STATUS_DELETED and _may_reuse(record, user):
+            return record
+    if not revive:
+        return None
+    return next((r for r in held if r.get("status") == STATUS_DELETED), None)
 
 
 # ---------------------------------------------------------------------------
@@ -171,12 +201,12 @@ def _attach_one(resource_id: str, resource: dict, item: IncomingFile, user: str 
 
     stored = _store(item, safe_name)
 
-    existing = get_by_hash(stored.sha256)
+    existing = reusable_record(stored.sha256, user, revive=True)
     if existing:
         # Same bytes already held. Drop the copy just written and give the
         # existing record another parent.
         filestore.remove_quietly(stored.path)
-        _add_parent(existing, resource_id, resource, user)
+        add_parent(existing, resource_id, resource, user)
         return AttachedFile(id=str(existing["_id"]), tag=item.tag, order=item.order)
 
     record_id = _insert(stored, resource_id, resource, user, safe_name)
@@ -268,11 +298,8 @@ def create_standalone_record(
     stored = _store(item=incoming, safe_name=safe_name)
     mongo = _mongo()
 
-    existing = mongo.get_record(
-        COLLECTION,
-        {"hash": stored.sha256, "temporary": {"$ne": True}, "status": {"$ne": STATUS_DELETED}},
-    )
-    if existing and _may_reuse(existing, user):
+    existing = reusable_record(stored.sha256, user)
+    if existing:
         filestore.remove_quietly(stored.path)
         existing_id = str(existing["_id"])
         return {**existing, "_id": existing_id, "id": existing_id, "deduplicated": True}
@@ -344,7 +371,7 @@ def attach_existing_record(
     if not resource:
         raise ValueError(_("Resource does not exist"))
 
-    _add_parent(record, resource_id, resource, user)
+    add_parent(record, resource_id, resource, user)
 
     existing_files = list(resource.get("filesObj") or [])
     entry = AttachedFile(id=str(record["_id"]), tag=tag or "file", order=order).as_dict()
@@ -378,7 +405,7 @@ def _media_type_from_name(filename: str) -> str:
     return guess_media_type(filename)
 
 
-def _add_parent(record: dict, resource_id: str, resource: dict, user: str | None) -> None:
+def add_parent(record: dict, resource_id: str, resource: dict, user: str | None) -> None:
     """Give an existing record another owner.
 
     Also revives it: a record whose only previous parent was deleted is marked
@@ -595,8 +622,8 @@ def promote_temporary_records(
         if not temp_id:
             continue
 
-        tag = item.get("filetag") or item.get("tag") or "file"
-        order = item.get("order")
+        tag = file_tag(item.get("filetag") or item.get("tag"))
+        order = file_order(item.get("order"))
 
         object_id = None
         try:
@@ -611,26 +638,18 @@ def promote_temporary_records(
         if not record:
             continue
 
-        content_hash = record.get("hash")
         temp_path = Path(record.get("filepath", ""))
 
-        # Check if a permanent record already has this hash
-        existing = mongo.get_record(
-            COLLECTION,
-            {"hash": content_hash, "temporary": {"$ne": True}, "status": {"$ne": STATUS_DELETED}},
-        )
-
-        if existing and not _may_reuse(existing, user):
-            # The identical content is filed somewhere this user cannot see; the
-            # upload stays a record of its own.
-            existing = None
+        # Identical content filed somewhere this user cannot see is not reused:
+        # the upload stays a record of its own.
+        existing = reusable_record(record.get("hash"), user)
 
         if existing:
             # Deduplicated: permanent copy exists. Discard temp file and temp document.
             if temp_path.is_file():
                 filestore.remove_quietly(temp_path)
             mongo.delete_record(COLLECTION, {"_id": object_id})
-            _add_parent(existing, resource_id, resource, user)
+            add_parent(existing, resource_id, resource, user)
             attached.append(AttachedFile(id=str(existing["_id"]), tag=tag, order=order))
             continue
 
@@ -673,7 +692,13 @@ def promote_temporary_records(
 
 
 def _may_reuse(record: dict, user: str | None) -> bool:
-    """Whether an uploader may be given an existing record with the same content."""
+    """Whether an uploader may be given an existing record with the same content.
+
+    The system itself, which attaches files on nobody's behalf, may.
+    """
+    if user in (None, "system"):
+        return True
+
     from archihub.api.records.services import load_visible
 
     _visible, error = load_visible(str(record["_id"]), user)

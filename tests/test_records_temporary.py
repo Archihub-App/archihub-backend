@@ -30,13 +30,6 @@ class FakeMongo:
     def get_record(self, collection, filters=None, fields=None):
         if collection == "resources":
             return self.resources.get(str(filters.get("_id")))
-        if "hash" in (filters or {}):
-            matches = [r for r in self.records if r["hash"] == filters["hash"]]
-            if filters.get("temporary") == {"$ne": True}:
-                matches = [r for r in matches if not r.get("temporary")]
-            if filters.get("status") == {"$ne": "deleted"}:
-                matches = [r for r in matches if r.get("status") != "deleted"]
-            return matches[0] if matches else None
         target_id = filters.get("_id")
         matches = [r for r in self.records if r.get("_id") == target_id]
         if filters.get("temporary") is True:
@@ -48,6 +41,10 @@ class FakeMongo:
             return []
         res = list(self.records)
         if filters:
+            if "hash" in filters:
+                res = [r for r in res if r["hash"] == filters["hash"]]
+            if filters.get("temporary") == {"$ne": True}:
+                res = [r for r in res if not r.get("temporary")]
             if filters.get("temporary") is True:
                 res = [r for r in res if r.get("temporary") is True]
             if "createdAt" in filters and "$lt" in filters["createdAt"]:
