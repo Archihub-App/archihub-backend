@@ -53,6 +53,7 @@ def mongo(monkeypatch):
     fake = FakeMongo()
     monkeypatch.setattr(services, "_mongo", lambda: fake)
     monkeypatch.setattr(services, "_register_log", lambda *a, **k: None)
+    monkeypatch.setattr("archihub.api.auth.rate_limit.acquire_recovery", lambda username: True)
     return fake
 
 
@@ -158,19 +159,39 @@ def test_recovery_answers_identically_for_known_and_unknown_accounts(mongo, monk
     assert known == unknown
 
 
-def test_a_mail_failure_does_not_change_the_response(mongo, monkeypatch):
-    """Otherwise a real account with broken SMTP answers differently from an
-    invented one, which is the same disclosure by another route."""
-    monkeypatch.setattr(services, "password_recovery_enabled", lambda: True)
+def test_the_answer_does_not_wait_for_the_message(mongo, monkeypatch):
+    """A slow or broken mail server must not tell a real account from an invented one."""
+    import threading
 
-    def _explode(username):
+    monkeypatch.setattr(services, "password_recovery_enabled", lambda: True)
+    sending, release, ended = threading.Event(), threading.Event(), threading.Event()
+
+    def _slow(username):
+        sending.set()
+        release.wait(2)
+        ended.set()
         raise ConnectionError("smtp down")
 
-    monkeypatch.setattr(services, "_send_recovery_email", _explode)
+    monkeypatch.setattr(services, "_send_recovery_email", _slow)
     mongo.records["users"] = {"username": "real@x.test"}
 
-    payload, status = services.forgot_password({"username": "real@x.test"})
+    _payload, status = services.forgot_password({"username": "real@x.test"})
     assert status == 200
+    assert not ended.is_set() and sending.wait(5)
+    release.set()
+
+
+def test_an_account_is_sent_a_bounded_number_of_messages(monkeypatch):
+    from archihub.api.auth import rate_limit
+
+    sent = []
+    answers = iter([True, False])
+    monkeypatch.setattr(rate_limit, "acquire_recovery", lambda username: next(answers))
+    monkeypatch.setattr(services, "_send_recovery_email", sent.append)
+
+    services._deliver_recovery("ana")
+    services._deliver_recovery("ana")
+    assert sent == ["ana"]
 
 
 # ---------------------------------------------------------------------------

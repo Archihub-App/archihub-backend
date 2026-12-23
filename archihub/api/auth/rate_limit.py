@@ -42,6 +42,8 @@ WINDOW_SECONDS = 600
 MAX_ATTEMPTS_PER_USERNAME = 5
 # Higher, because one address may legitimately serve many users behind NAT.
 MAX_ATTEMPTS_PER_IP = 20
+#: Recovery messages one account is sent per window.
+MAX_RECOVERY_MESSAGES = 3
 
 KEY_PREFIX = "login_attempts"
 
@@ -108,8 +110,21 @@ def acquire(username: str, client_ip: str | None = None) -> bool:
     refused without checking credentials. Raises :class:`RateLimitUnavailable`
     when the store cannot be reached.
     """
-    now = time.time()
     budgets = _budgets(username, client_ip)
+    return _charge(budgets, {"account": username, "address": client_ip})
+
+
+def acquire_recovery(username: str) -> bool:
+    """Charge one password-recovery message to the account's own budget.
+
+    Same outcomes as :func:`acquire`; the login budgets are not touched.
+    """
+    key = _key("recovery", username.casefold())
+    return _charge([("recovery", key, MAX_RECOVERY_MESSAGES)], {"recovery": username})
+
+
+def _charge(budgets: list[tuple[str, str, int]], subjects: dict[str, str | None]) -> bool:
+    now = time.time()
     if not budgets:
         return True
 
@@ -122,8 +137,7 @@ def acquire(username: str, client_ip: str | None = None) -> bool:
 
     if exhausted:
         scope = budgets[exhausted - 1][0]
-        subject = username if scope == "account" else client_ip
-        logger.warning("Login throttled for %s %s", scope, subject)
+        logger.warning("Throttled for %s %s", scope, subjects.get(scope))
         return False
     return True
 

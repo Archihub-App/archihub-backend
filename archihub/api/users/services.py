@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import threading
 
 from pymongo.errors import DuplicateKeyError
 
@@ -1101,8 +1102,8 @@ def forgot_password(body: dict) -> tuple[dict, int]:
     whether or not the mail actually goes out. A distinct error for an unknown
     account - or a 500 when SMTP is down for a real one but a 200 for an invented
     one - turns this endpoint into a way to test which usernames are registered.
-    That is why the send is wrapped in its own handler and its failure only
-    reaches the log.
+    Nor may the answer take longer for one than for the other, which is why the
+    message leaves on its own thread and a failure only reaches the log.
     """
     if not password_recovery_enabled():
         return {"msg": _("Password recovery disabled")}, 400
@@ -1111,16 +1112,26 @@ def forgot_password(body: dict) -> tuple[dict, int]:
     user = _mongo().get_record("users", {"username": username}, {"username": 1})
 
     if user:
-        try:
-            _send_recovery_email(username)
-        except Exception:
-            logger.error("Could not send a password recovery message", exc_info=True)
+        threading.Thread(
+            target=_deliver_recovery, args=(user["username"],), daemon=True
+        ).start()
 
     return {
         "msg": _(
             "If an account exists for this username, a password recovery email has been sent"
         )
     }, 200
+
+
+def _deliver_recovery(username: str) -> None:
+    """Send the recovery message, within the account's budget. Never raises."""
+    from archihub.api.auth import rate_limit
+
+    try:
+        if rate_limit.acquire_recovery(username):
+            _send_recovery_email(username)
+    except Exception:
+        logger.error("Could not send a password recovery message", exc_info=True)
 
 
 def _password_fingerprint(stored_hash: str | None) -> str:

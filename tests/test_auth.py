@@ -227,6 +227,22 @@ def test_a_refused_attempt_is_not_charged_to_the_other_budget(store):
     assert store.attempts("ip", "10.0.0.2") == 0
 
 
+def test_every_spelling_of_an_account_spends_the_same_budget(store):
+    for index in range(rate_limit.MAX_ATTEMPTS_PER_USERNAME):
+        name = "victim@example.test"
+        rate_limit.acquire(name[:index].upper() + name[index:])
+
+    assert rate_limit.acquire("VICTIM@example.test") is False
+
+
+def test_recovery_messages_have_their_own_budget(store):
+    for _ in range(rate_limit.MAX_RECOVERY_MESSAGES):
+        assert rate_limit.acquire_recovery("ana@example.test") is True
+
+    assert rate_limit.acquire_recovery("Ana@example.test") is False
+    assert rate_limit.acquire("ana@example.test") is True
+
+
 def test_one_accounts_lockout_does_not_affect_another(store):
     for _ in range(rate_limit.MAX_ATTEMPTS_PER_USERNAME):
         rate_limit.acquire("victim@example.test", "10.0.0.1")
