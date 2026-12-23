@@ -35,6 +35,19 @@ os.environ.setdefault("ARCHIHUB_ALLOW_UNPORTED_PLUGINS", "true")
 # tests/test_cache.py against an in-memory client.
 os.environ["CACHE_ENABLED"] = "false"
 
+# Every datastore points at an address nothing listens on. Forced for the same
+# reason: a test that forgets a stub has to fail here, not read or write the
+# database the developer's own settings name.
+os.environ.update(
+    MONGO_IP_SERVER="127.0.0.9",
+    MONGO_DATABASE="archihub-unit-tests",
+    MONGO_SERVER_SELECTION_TIMEOUT_MS="10",
+    ELASTIC_DOMAIN="http://127.0.0.9",
+    CELERY_BROKER_URL="redis://127.0.0.9",
+    CELERY_BROKER_HOST="127.0.0.9",
+    VECTOR_HOST="127.0.0.9",
+)
+
 
 @pytest.fixture
 def settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:

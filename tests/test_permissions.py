@@ -244,9 +244,13 @@ def test_other_peoples_drafts_keep_the_built_in_rule(held, role_mappings):
     assert access.may_see_all_drafts("someone", is_publisher=False, is_admin=False) is True
 
 
-def test_the_draft_listing_narrows_to_the_caller_without_the_permission(held, role_mappings):
+def test_the_draft_listing_narrows_to_the_caller_without_the_permission(
+    held, role_mappings, monkeypatch
+):
     from archihub.api.resources import access
 
+    monkeypatch.setattr(access, "user_access_rights", lambda username: [])
+    monkeypatch.setattr(access, "restricted_ancestors", lambda *_args: [])
     held.add(CUSTOM)
     filters, _ = access.build_listing_filters(
         {}, username="someone", is_admin=False, is_publisher=False, status="draft"

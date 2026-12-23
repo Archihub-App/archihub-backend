@@ -37,6 +37,12 @@ def clean_interop():
     interop.reset()
 
 
+@pytest.fixture(autouse=True)
+def unconfigured_plugins(monkeypatch):
+    """No stored settings, so building a plugin starts none of its services."""
+    monkeypatch.setattr(ArchiPlugin, "get_plugin_settings", lambda self: {})
+
+
 def build(slug: str):
     from archihub.plugins.framework.mounting import build_plugin
 

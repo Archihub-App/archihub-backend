@@ -192,6 +192,7 @@ def test_the_seeded_password_is_generated_per_run_and_returned(monkeypatch):
         return {"msg": "ok"}, 201
 
     monkeypatch.setattr("archihub.api.system.services.set_system_setting", lambda: None)
+    monkeypatch.setattr("archihub.api.system.services.release_onboarding_claim", lambda: None)
     monkeypatch.setattr("archihub.api.system.services.set_first_time", fake_set_first_time)
 
     first = testcontrol._seed_baseline("run-1")
@@ -206,6 +207,7 @@ def test_a_failed_seed_is_raised_not_swallowed(monkeypatch):
     """A reset that wiped the database and then failed to reseed must not report
     success - the suite that follows it would run against an empty instance."""
     monkeypatch.setattr("archihub.api.system.services.set_system_setting", lambda: None)
+    monkeypatch.setattr("archihub.api.system.services.release_onboarding_claim", lambda: None)
     monkeypatch.setattr(
         "archihub.api.system.services.set_first_time", lambda body: ({"msg": "nope"}, 400)
     )

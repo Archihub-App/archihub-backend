@@ -320,6 +320,9 @@ def test_a_correct_password_issues_a_key(mongo, monkeypatch):
         "archihub.core.security.api_keys.create_key",
         lambda username, scope, name=None, expires_in=None: "ahk_abc_secret",
     )
+    monkeypatch.setattr(
+        "archihub.core.security.api_keys.revoke_all", lambda *_args, **_kwargs: None
+    )
 
     payload, status = services.issue_api_key("alice", "correct-horse", "public")
 
