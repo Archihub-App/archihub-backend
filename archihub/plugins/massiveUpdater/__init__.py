@@ -11,8 +11,8 @@ resolved per row, and the ``overwrite`` checkbox is honoured (see
 ``BLANK_CLEARS``). One bad row is reported and skipped; it never ends the import.
 
 VALIDATION GOES THROUGH THE SAME PATH A FORM SUBMISSION DOES. Each row is
-assembled and handed to ``resources.write``/``plugins.framework.data``, which
-apply the content type's own rules, so an import cannot set fields a person
+assembled and handed to ``resources.write``, the route a user edit takes, which
+applies the content type's own rules, so an import cannot set fields a person
 editing the same resource could not.
 """
 

@@ -20,6 +20,7 @@ whole `processing` block as they last read it. ``store_processing_result``
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any
 
@@ -104,21 +105,29 @@ def get_processing(record_id: str) -> dict:
 
 
 def update_resource(resource_id: str, update: dict) -> tuple[dict, int]:
-    """Apply a plugin's metadata update to a resource.
+    """Apply a plugin's update to a resource.
 
     Validates against the content type's form exactly as a user edit does: a
     plugin writing a malformed date would leave the resource unindexable, and the
     error would surface much later somewhere unrelated.
 
+    A field the update does not carry keeps its stored value; clearing the
+    access right is an explicit ``accessRights: None``. What is filed below
+    follows a change of parent or of access right, as it does for a user edit.
+
     ``updatedBy`` is ``system``, not the operator who started the job: the
     change was made by a program.
     """
+    from archihub.api.resources import hierarchy
     from archihub.api.resources.validation import validate_fields
+    from archihub.api.resources.write import _rewrite_descendant_ancestry
     from archihub.api.types.services import get_metadata
+    from archihub.core.errors import BusinessError
 
     object_id = _object_id(resource_id)
     if object_id is None:
         return {"msg": _("Invalid resource id")}, 400
+    resource_id = str(object_id)
 
     post_type = update.get("post_type")
     if not post_type:
@@ -128,16 +137,46 @@ def update_resource(resource_id: str, update: dict) -> tuple[dict, int]:
     if not metadata:
         return {"msg": _("Unknown content type")}, 400
 
-    body, errors = validate_fields(dict(update), metadata)
+    existing = _mongo().get_record("resources", {"_id": object_id})
+    if not existing:
+        return {"msg": _("Resource does not exist")}, 404
+
+    # The form is applied to the resource as it will be: which fields it
+    # requires, and which are hidden, depends on the ones not being changed.
+    kept = [name for name in ("status", "metadata", "accessRights") if name not in update]
+    body = copy.deepcopy({**{k: existing[k] for k in kept if k in existing}, **update})
+    body["_id"] = resource_id
+
+    moved = "parent" in body and hierarchy.has_changed_parent(resource_id, body["parent"])
+    if "parent" in body and "parents" not in body:
+        try:
+            body = hierarchy.validate_parent(body, update=True)
+        except BusinessError as exc:
+            return {"msg": exc.message}, exc.status_code
+
+    body, errors = validate_fields(body, metadata)
     if errors:
         return {"msg": errors}, 400
 
+    for name in ("_id", *kept):
+        body.pop(name, None)
     body["updatedAt"] = utcnow()
     body["updatedBy"] = "system"
-    body.pop("_id", None)
 
     _mongo().update_record("resources", {"_id": object_id}, body)
-    _call_hook("resource_update", {**body, "_id": str(resource_id)})
+    if moved:
+        _rewrite_descendant_ancestry(resource_id, "system")
+    _call_hook("resource_update", {**body, "_id": resource_id})
+
+    rights_changed = "accessRights" in body and (
+        (body["accessRights"] or None) != (existing.get("accessRights") or None)
+    )
+    if moved or rights_changed:
+        # What is filed below carries the inherited right and ancestry in the index.
+        _call_hook(
+            "resources_update_by_filter",
+            {"parents.id": resource_id, "status": {"$ne": "deleted"}},
+        )
 
     return {"msg": _("Resource updated")}, 200
 
