@@ -332,11 +332,20 @@ Constructing this performs NO network call and creates NO index. Index
         return self._expect_ok(response, f"delete document {doc_id}")
 
     def delete_all_documents(self, suffix: str, query: dict | None = None) -> dict:
-        """Empty an index (or the part of it a query selects)."""
+        """Empty an index (or the part of it a query selects).
+
+        The refresh makes every write already sent visible to the query. A
+        document written while the deletion runs is left in place: its new
+        version may no longer match.
+        """
+        index = self.resolve_index(suffix)
         body = {"query": query if query is not None else {"match_all": {}}}
+        refreshed = self._request("POST", f"/{index}/_refresh", timeout=REINDEX_TIMEOUT)
+        if refreshed.status_code != 404:
+            self._expect_ok(refreshed, f"refresh of {suffix}")
         response = self._request(
             "POST",
-            f"/{self.resolve_index(suffix)}/_delete_by_query",
+            f"/{index}/_delete_by_query?conflicts=proceed",
             json_body=body,
             timeout=REINDEX_TIMEOUT,
         )

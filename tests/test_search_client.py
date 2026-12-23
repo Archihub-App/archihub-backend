@@ -121,9 +121,27 @@ def test_deleting_a_document_that_is_not_there_is_not_a_failure(client):
 
 def test_emptying_an_index_that_does_not_exist_yet_is_not_a_failure(client):
     """A first-ever indexing run reaches this before the index exists."""
-    wire(client, {("POST", "/test-resources/_delete_by_query"): FakeResponse(404, {})})
+    wire(
+        client,
+        {
+            ("POST", "/test-resources/_refresh"): FakeResponse(404, {}),
+            ("POST", "/test-resources/_delete_by_query?conflicts=proceed"): FakeResponse(404, {}),
+        },
+    )
 
     assert client.delete_all_documents("resources") == {"deleted": 0}
+
+
+def test_a_deletion_sees_recent_writes_and_tolerates_concurrent_ones(client):
+    """Documents written moments before must be judged by their current version."""
+    recorder = wire(client)
+
+    client.delete_all_documents("resources", {"term": {"post_type.keyword": "fondo"}})
+
+    assert recorder.paths == [
+        "/test-resources/_refresh",
+        "/test-resources/_delete_by_query?conflicts=proceed",
+    ]
 
 
 def test_long_running_operations_get_a_longer_timeout_not_none(client):
