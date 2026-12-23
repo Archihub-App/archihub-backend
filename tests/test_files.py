@@ -48,6 +48,20 @@ def test_an_accented_filename_survives_as_ascii():
     assert files.secure_name("informe_año.pdf") == "informe_ano.pdf"
 
 
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [("документ.pdf", "file.pdf"), ("写真.JPG", "file.JPG"), ("أرشيف", "file"), ("отчёт 2.pdf", "2.pdf")],
+)
+def test_a_name_in_another_alphabet_keeps_its_extension(given, expected):
+    assert files.secure_name(given) == expected
+
+
+@pytest.mark.parametrize("part", ["a\0.pdf", "a/\0"])
+def test_a_name_no_file_can_have_is_refused(tmp_path, part):
+    with pytest.raises(files.UnsupportedFile):
+        files.resolve_within(tmp_path, part)
+
+
 @pytest.mark.parametrize("given", ["", None, "...", "/", "///", "..", "___"])
 def test_a_name_that_sanitises_to_nothing_is_refused(given):
     """These must not sanitise to '', which would join to the directory itself.

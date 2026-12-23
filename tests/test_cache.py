@@ -224,6 +224,29 @@ def test_clearing_the_cache_does_not_flush_the_broker(cache):
     assert not [k for k in cache.client.values if k.startswith(cache_module.KEY_PREFIX)]
 
 
+def test_an_entry_written_while_the_cache_is_cleared_stays_unreachable(cache):
+    """A read that began before the clear finishes after it, and stores what it
+    had read under the generation it started from."""
+    answers = iter(["old", "new"])
+    clear_during_read = [True]
+
+    @cache_module.cached("users")
+    def roles():
+        answer = next(answers)
+        if clear_during_read.pop():
+            clear_during_read.append(False)
+            cache.clear_cache()
+        return answer
+
+    assert roles() == "old"
+    assert roles() == "new"
+
+
+def test_a_redis_that_does_not_answer_cannot_hold_a_request(monkeypatch):
+    options = cache_module.CacheClient().client.connection_pool.connection_kwargs
+    assert options["socket_connect_timeout"] and options["socket_timeout"]
+
+
 # ---------------------------------------------------------------------------
 # Degradation
 # ---------------------------------------------------------------------------

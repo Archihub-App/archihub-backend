@@ -15,7 +15,6 @@ from __future__ import annotations
 import logging
 
 from fastapi import FastAPI, Request, status
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -164,13 +163,24 @@ def register_exception_handlers(app: FastAPI) -> None:
         # FastAPI's default is a 422 with a list of per-field error objects.
         # That shape is new to this API and no existing client parses it, so the
         # {"msg": ...} envelope is preserved and the field details are attached
-        # under a separate key for debugging.
+        # under a separate key for debugging. Which field and why, never the
+        # submitted value: it can be a password, or bytes no JSON holds.
         logger.info("Request validation failed on %s %s", request.method, request.url.path)
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content={
                 "msg": _("The request could not be processed. Check the submitted fields."),
-                "detail": jsonable_encoder(exc.errors()),
+                "detail": [
+                    {
+                        "type": str(error.get("type", "")),
+                        "loc": [
+                            part if isinstance(part, int) else str(part)
+                            for part in error.get("loc", ())
+                        ],
+                        "msg": str(error.get("msg", "")),
+                    }
+                    for error in exc.errors()
+                ],
             },
         )
 

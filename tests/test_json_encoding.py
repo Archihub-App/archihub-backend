@@ -103,8 +103,13 @@ def test_a_value_nothing_can_encode_still_raises_rather_than_inventing_one():
         json_response({"x": Unknown()}).body
 
 
-def test_nan_is_refused_rather_than_emitted_as_invalid_json():
-    """`json.dumps` emits a bare `NaN` by default, which is not JSON and which
-    `JSON.parse` in the browser rejects outright."""
-    with pytest.raises(ValueError):
-        json_response({"x": float("nan")}).body
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_number_json_cannot_express_is_null(value):
+    """A bare `NaN` is not JSON and `JSON.parse` rejects the whole document, so
+    the one value is null and the rest of the document is served."""
+    body = json_response({"rows": [{"x": value, "y": 1.5}], "ok": True}).body
+    assert json.loads(body) == {"rows": [{"x": None, "y": 1.5}], "ok": True}
+
+
+def test_an_unpaired_surrogate_does_not_break_the_response():
+    assert json.loads(json_response({"name": "a\ud800b", "ok": True}).body)["ok"] is True

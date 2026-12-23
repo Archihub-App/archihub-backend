@@ -82,15 +82,37 @@ class ArchiJSONResponse(JSONResponse):
     """
 
     def render(self, content) -> bytes:
-        import json
+        try:
+            return _encode(content)
+        except ValueError:
+            # A stored NaN or infinity has no JSON form; the rest of the
+            # document does.
+            return _encode(_without_nan(content))
 
-        return json.dumps(
-            content,
-            ensure_ascii=False,
-            allow_nan=False,
-            separators=(",", ":"),
-            default=_flask_default,
-        ).encode("utf-8")
+
+def _encode(content) -> bytes:
+    import json
+
+    return json.dumps(
+        content,
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+        default=_flask_default,
+    ).encode("utf-8", "replace")
+
+
+def _without_nan(value):
+    """``value`` with every number JSON cannot express replaced by ``None``."""
+    import math
+
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _without_nan(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_without_nan(item) for item in value]
+    return value
 
 
 def json_response(payload, status_code: int = 200) -> ArchiJSONResponse:

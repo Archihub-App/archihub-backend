@@ -92,16 +92,23 @@ def secure_name(filename: str | None) -> str:
     """A filename safe to place in a path.
 
     Never returns the empty string: input consisting only of separators or dots
-    (``"..."``, ``"/../"``) would otherwise join to the directory itself.
+    (``"..."``, ``"/../"``) would otherwise join to the directory itself. A name
+    written entirely in another alphabet becomes ``file``, with its extension.
     """
     if not filename:
         raise UnsupportedFile(_("The file has no name"))
 
-    normalised = unicodedata.normalize("NFKD", filename).encode("ascii", "ignore").decode("ascii")
     # Take the basename after normalising both separators, so neither
     # `a/b.txt` nor a Windows-style `a\b.txt` can introduce a path segment.
-    normalised = normalised.replace("\\", "/").rsplit("/", 1)[-1]
-    cleaned = _UNSAFE.sub("_", normalised).strip("._")
+    base = unicodedata.normalize("NFKD", filename).replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = _UNSAFE.sub("_", base.encode("ascii", "ignore").decode("ascii")).strip("._")
+
+    stem, dot, extension = base.rpartition(".")
+    if not dot:
+        stem, extension = base, ""
+    if any(ch.isalnum() for ch in stem) and not re.search(r"[A-Za-z0-9]", stem):
+        extension = _UNSAFE.sub("", extension)
+        return f"file.{extension}" if extension else "file"
 
     if not cleaned:
         raise UnsupportedFile(_("The file has no name"))

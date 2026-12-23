@@ -62,6 +62,14 @@ logger = logging.getLogger(__name__)
 KEY_PREFIX = "archihub:cache"
 GENERATION_PREFIX = "archihub:gen"
 
+#: The counter every lookup includes, whatever it declares.
+EVERYTHING = "*"
+
+#: Seconds to wait for Redis. Every cached read falls back to the database, so
+#: a server that does not answer must not hold the request.
+CONNECT_TIMEOUT = 2
+SOCKET_TIMEOUT = 5
+
 #: A cached entry expires even if its generation never moves. A backstop, not
 #: the invalidation mechanism: it bounds how long a defect in the bump path can
 #: serve a stale answer.
@@ -114,7 +122,12 @@ class CacheClient:
     def __init__(self) -> None:
         settings = get_settings()
         self.enabled = settings.cache_enabled
-        self.client = StrictRedis(host=settings.celery_broker_host, decode_responses=True)
+        self.client = StrictRedis(
+            host=settings.celery_broker_host,
+            decode_responses=True,
+            socket_connect_timeout=CONNECT_TIMEOUT,
+            socket_timeout=SOCKET_TIMEOUT,
+        )
         self._lookup_script = self.client.register_script(LOOKUP_SCRIPT)
 
     # -- connectivity ---------------------------------------------------
@@ -123,12 +136,6 @@ class CacheClient:
         self.client.ping()
 
     # -- generations ----------------------------------------------------
-    def generations(self, collections: Iterable[str]) -> list[str]:
-        names = [f"{GENERATION_PREFIX}:{c}" for c in collections]
-        if not names:
-            return []
-        return [value or "0" for value in self.client.mget(names)]
-
     def lookup(self, namespace: str, collections: Iterable[str], fingerprint: str):
         """The composed key and its value, in ONE round trip.
 
@@ -139,7 +146,7 @@ class CacheClient:
         makes the cache SLOWER than the database for a single-document lookup.
         The composition therefore happens inside Redis.
         """
-        names = [f"{GENERATION_PREFIX}:{c}" for c in collections]
+        names = [f"{GENERATION_PREFIX}:{c}" for c in (EVERYTHING, *collections)]
         key, value = self._lookup_script(keys=names, args=[namespace, fingerprint])
         return key, (None if value is None else _loads(value))
 
@@ -148,13 +155,13 @@ class CacheClient:
         self.client.incr(f"{GENERATION_PREFIX}:{collection}")
 
     def bump_all(self) -> None:
-        """Invalidate everything without deleting a single cache key.
+        """Make every cached read unreachable, whatever collections it declares.
 
-        Used by the operator-facing clear and by the node-to-node broadcast.
-        Deleting the generation counters is what does it: a missing counter
-        reads as ``0`` and every live key was built from something higher.
+        Used by the operator-facing clear and by the node-to-node broadcast. A
+        counter only ever goes up: one that went back would make the entries
+        written under its earlier values readable again.
         """
-        self._delete_prefix(GENERATION_PREFIX)
+        self.client.incr(f"{GENERATION_PREFIX}:{EVERYTHING}")
 
     # -- values ---------------------------------------------------------
     def get(self, key: str) -> Any:
