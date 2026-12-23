@@ -421,6 +421,6 @@ def test_flow_image_generation_node_save_modes(fake_mongo, tmp_settings, monkeyp
     assert out_new["resource_id"]
     new_res = fake_mongo.get_record("resources", {"_id": ObjectId(out_new["resource_id"])})
     assert new_res is not None
-    assert new_res["metadata"]["title"] == "Recurso generado: tres"
+    assert new_res["metadata"]["firstLevel"]["title"] == "Recurso generado: tres"
     assert any(f["id"] == out_new["record_id"] for f in new_res["filesObj"])
 
