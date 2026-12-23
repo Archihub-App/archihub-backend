@@ -411,8 +411,9 @@ def _may_open(user: str, resource: dict, is_admin: bool) -> bool:
 def get_fav_count(resource_id: str, user: str) -> tuple[dict, int]:
     """How many users have favourited a resource.
 
-    One the caller may not see is a 404, like one that does not exist. A resource never favourited has no
-    ``favCount`` field (it is written on the first favourite), and answers zero.
+    One the caller may not see is a 404, like one that does not exist. A resource
+    never favourited has no ``favCount`` field (it is written on the first
+    favourite), and answers zero.
     """
     resource, error = load_visible(resource_id, user, fields={"favCount": 1})
     if error is not None:

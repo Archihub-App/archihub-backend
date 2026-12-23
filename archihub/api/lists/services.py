@@ -401,8 +401,9 @@ def update_by_id(list_id: str, body: dict, user: str) -> tuple[dict, int]:
 
     Options are three-way reconciled: entries with an id are updated, entries
     without one are created, and entries flagged ``deleted`` are dropped from the
-    list. An entry that names an id and no term keeps the term it has. The resulting id array replaces the stored one, so ordering and
-    membership both come from the request.
+    list. An entry that names an id and no term keeps the term it has. The
+    resulting id array replaces the stored one, so ordering and membership both
+    come from the request.
 
     A patch that does NOT include ``options`` updates the remaining fields and
     leaves the options alone.
