@@ -122,8 +122,7 @@ def update(
 ) -> JSONResponse:
     """Edit a view, optionally replacing its thumbnail.
 
-    Replacing it detaches the old record first, so the previous thumbnail is
-    retired rather than left behind pointing at the view.
+    The previous thumbnail is retired once the new one is in place.
     """
     try:
         body = _parse_data(data)

@@ -405,7 +405,8 @@ def get_processing_result(record: dict, slug: str) -> tuple[dict | list, int]:
     from archihub.api.records.viewers import load_chunked_result
 
     processing = record.get("processing")
-    entry = processing.get(slug) if isinstance(processing, dict) else None
+    known = isinstance(processing, dict) and isinstance(slug, str)
+    entry = processing.get(slug) if known else None
     if not isinstance(entry, dict):
         return {"msg": _("Record has not been processed with {slug}", slug=slug)}, 404
 
@@ -416,6 +417,10 @@ def get_processing_result(record: dict, slug: str) -> tuple[dict | list, int]:
         result = entry.get("result")
         if result is None:
             result = []
+
+    if slug == "fileProcessing" and isinstance(result, dict) and "metadata" in result:
+        # The same subset every other route serves of this block.
+        result = {**result, "metadata": important_exif(result["metadata"])}
 
     return parse_result(result), 200
 
@@ -429,7 +434,8 @@ def get_processing_metadata(record: dict, slug: str) -> tuple[dict, int]:
     route is careful to drop.
     """
     processing = record.get("processing")
-    entry = processing.get(slug) if isinstance(processing, dict) else None
+    known = isinstance(processing, dict) and isinstance(slug, str)
+    entry = processing.get(slug) if known else None
     if not isinstance(entry, dict):
         return {"msg": _("Record has not been processed with {slug}", slug=slug)}, 404
 

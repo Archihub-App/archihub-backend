@@ -24,6 +24,10 @@ class FakeMongo:
         self.inserted: list = []
         self.updated: list = []
         self.deleted: list = []
+        self.updated_many: list = []
+
+    def update_records(self, collection, filters, update):
+        self.updated_many.append((collection, filters, update))
 
     def get_record(self, collection, filters, fields=None):
         source = self.records.get(collection)
@@ -579,3 +583,50 @@ def test_delete_removes_form_usage_from_lists(mongo):
 
     assert status == 200
     assert ("lists", {"_id": list_id}, {"forms": []}) in mongo.updated
+
+
+def test_renaming_a_form_keeps_the_content_types_that_use_it(mongo):
+    stored = {"slug": "old", "name": "Old", "fields": [title_field()]}
+    mongo.records["forms"] = lambda filters: stored if filters["slug"] == "old" else None
+    mongo.collections["forms"] = [stored]
+
+    _payload, status = services.update_by_slug(
+        "old", {"slug": "new", "name": "New", "fields": [title_field()]}, "admin"
+    )
+
+    assert status == 200
+    assert mongo.updated_many == [("post_types", {"metadata": "old"}, {"metadata": "new"})]
+
+
+def test_a_form_is_not_compared_with_itself_while_it_is_renamed(mongo):
+    stored = {"slug": "old", "fields": [title_field(), title_field(destiny="metadata.x")]}
+    mongo.records["forms"] = lambda filters: stored if filters["slug"] == "old" else None
+    mongo.collections["forms"] = [stored]
+    fields = [title_field(), title_field(destiny="metadata.x", type="number")]
+
+    _payload, status = services.update_by_slug("old", {"slug": "new", "fields": fields}, "admin")
+
+    assert status == 200
+
+
+def test_a_form_cannot_take_the_slug_of_another(mongo):
+    mongo.records["forms"] = lambda filters: {"slug": filters["slug"], "fields": []}
+
+    _payload, status = services.update_by_slug(
+        "old", {"slug": "taken", "fields": [title_field()]}, "admin"
+    )
+
+    assert status == 400
+    assert mongo.updated == []
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"destiny": 5}, {"destiny": None}, {"accessRights": 3}, {"accessRights": [{"id": "x"}]},
+        {"destiny": "metadata.r", "type": "repeater", "subfields": [3]},
+    ],
+)
+def test_a_field_of_the_wrong_shape_is_rejected_with_a_reason(mongo, field):
+    with pytest.raises(ValidationError):
+        services.validate_form({"fields": [title_field(), {"label": "X", "type": "text", **field}]})

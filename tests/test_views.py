@@ -476,6 +476,65 @@ def test_replacing_a_thumbnail_detaches_the_old_one(mongo, derives, monkeypatch)
     assert detached == [(OWN_RECORD, VIEW_ID)]
 
 
+@pytest.mark.parametrize("failure", ["storing", "deriving"])
+def test_a_failed_replacement_leaves_the_current_thumbnail(mongo, monkeypatch, failure):
+    detached = []
+    monkeypatch.setattr(
+        "archihub.api.records.storage.detach_from_parent",
+        lambda record_id, parent_id, user: detached.append(record_id),
+    )
+
+    def attach(*args, **kwargs):
+        if failure == "storing":
+            raise RuntimeError("disk full")
+        return [{"id": FOREIGN_RECORD, "tag": "thumbnail"}]
+
+    monkeypatch.setattr("archihub.api.records.storage.attach_files", attach)
+    monkeypatch.setattr(services, "_derive_thumbnail", lambda attached, user: "no")
+    mongo.views[VIEW_ID] = view()
+
+    if failure == "storing":
+        with pytest.raises(RuntimeError):
+            services.update(VIEW_ID, {}, "alice", [FakeUpload("new.png")])
+    else:
+        assert services.update(VIEW_ID, {}, "alice", [FakeUpload("new.png")])[1] == 500
+
+    assert OWN_RECORD not in detached
+    assert mongo.updates == []
+
+
+@pytest.mark.parametrize("problem", [None, "no"])
+def test_uploading_the_same_image_again_keeps_it(mongo, monkeypatch, problem):
+    """Equal bytes are one record, so the new thumbnail is the current one."""
+    detached = []
+    monkeypatch.setattr(
+        "archihub.api.records.storage.detach_from_parent",
+        lambda record_id, parent_id, user: detached.append(record_id),
+    )
+    monkeypatch.setattr(
+        "archihub.api.records.storage.attach_files",
+        lambda *a, **k: [{"id": OWN_RECORD, "tag": "thumbnail"}],
+    )
+    monkeypatch.setattr(services, "_derive_thumbnail", lambda attached, user: problem)
+    mongo.views[VIEW_ID] = view()
+
+    services.update(VIEW_ID, {}, "alice", [FakeUpload("same.png")])
+
+    assert detached == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"name": ""}, {"slug": None}, {"slug": {"$ne": 1}}, {"parent": {"id": 1}}, {"root": ""},
+     {"visible": [{"slug": "foto"}]}],
+)
+def test_an_edit_cannot_leave_a_view_unusable(mongo, change):
+    mongo.views[VIEW_ID] = view()
+
+    assert services.update(VIEW_ID, change, "alice")[1] == 400
+    assert mongo.updates == []
+
+
 # ---------------------------------------------------------------------------
 # Deleting
 # ---------------------------------------------------------------------------
@@ -563,22 +622,60 @@ def test_a_view_naming_a_deleted_content_type_still_renders(mongo, types):
     assert [t["slug"] for t in payload["types"]] == ["foto"]
 
 
-def test_file_counts_exclude_restricted_material(mongo, types):
-    """PUBLIC route, so it counts public material only."""
-    mongo.by_slug["photographs"] = view()
+@pytest.mark.parametrize("parent", ["", "6a70b833497d4440325c94d1"])
+def test_file_counts_exclude_restricted_material(mongo, types, monkeypatch, parent):
+    """PUBLIC route, so it counts public material only: a file under a resource
+    an anonymous visitor may not open is left out like a restricted file is."""
+    mongo.by_slug["photographs"] = view(parent=parent)
+    mongo.reserved_types = ["reserved"]
     captured = []
+    asked = []
 
     def counting(collection, filters=None):
         captured.append(filters)
         return 3
 
+    def closed(collection, filters=None, fields=None, **kwargs):
+        asked.append((collection, filters))
+        return [{"_id": ObjectId(FOREIGN_RECORD)}]
+
+    monkeypatch.setattr(
+        "archihub.api.resources.access.access_rights_clause", lambda user: {"rights of": user}
+    )
     mongo.count = counting
+    mongo.get_all_records = closed
 
     payload, status = services.get_view_info("photographs")
 
     assert status == 200
-    assert all("$and" in f for f in captured)
-    assert all(f.get("status") == {"$ne": "deleted"} for f in captured)
+    assert len(captured) == len(services.COUNTED_FILE_TYPES) + 1
+    for filters in captured:
+        assert filters["accessRights"] == {"$in": [None, "", []]}
+        assert filters["status"] == {"$ne": "deleted"}
+        assert filters["temporary"] == {"$ne": True}
+        assert filters["parent.id"] == {"$nin": [FOREIGN_RECORD]}
+        assert ("$or" in filters) == bool(parent)
+    ((collection, filters),) = asked
+    assert collection == "resources"
+    assert filters["$nor"] == [
+        {
+            "status": "published",
+            "post_type": {"$nin": ["reserved"]},
+            "$and": [{"rights of": None}],
+        }
+    ]
+
+
+def test_a_view_whose_root_type_was_deleted_has_no_icon(mongo, types, monkeypatch):
+    mongo.by_slug["photographs"] = view()
+    monkeypatch.setattr(
+        "archihub.api.types.services.get_icon", lambda slug: ({"msg": "Post type not found"}, 404)
+    )
+
+    payload, status = services.get_view_info("photographs")
+
+    assert status == 200
+    assert payload["icon"] is None
 
 
 def test_counts_are_ranked_with_the_commonest_first(mongo, types):

@@ -24,6 +24,7 @@ from archihub.core.security.jwt import (
     get_current_user,
     require_permission,
 )
+from archihub.core.pagination import page_number
 from archihub.core.responses import json_response
 
 logger = logging.getLogger(__name__)
@@ -90,7 +91,9 @@ def _incoming(uploads: list[UploadFile] | None, body: dict) -> list[IncomingFile
     ``filesIds`` carries one entry per upload, in order, naming the form's file
     field (``filetag``) and the position the file should take.
     """
-    tags = body.get("filesIds") or []
+    tags = body.get("filesIds")
+    if not isinstance(tags, list):
+        tags = []
     incoming = []
 
     for index, upload in enumerate(uploads or []):
@@ -217,11 +220,16 @@ def get_tree(
     view = body.get("view")
     root = body.get("root")
     for_filing = body.get("purpose") == "parent"
-    if not root:
+    if not root or not isinstance(root, str):
         return JSONResponse(status_code=400, content={"msg": _("A root is required")})
+    page = page_number(body.get("page"))
+    if page is None:
+        return JSONResponse(
+            status_code=400, content={"msg": _('"{field}" must be a number', field="page")}
+        )
 
     if view == "tree":
-        requested = [item.get("slug") for item in (body.get("tree") or []) if item.get("slug")]
+        requested = hierarchy.requested_slugs(body.get("tree"))
         slugs = hierarchy.visible_type_slugs(current_user.username, requested)
         return _respond(
             hierarchy.get_tree(root, slugs, current_user.username, for_filing=for_filing)
@@ -240,22 +248,23 @@ def get_tree(
                     content={"msg": _("You don't have the required authorization")},
                 )
 
+        if post_type and not isinstance(post_type, str):
+            return JSONResponse(status_code=404, content={"msg": _("Post type not found")})
         if post_type:
             requested = _slugs_for_post_type(post_type)
             if requested is None:
                 return JSONResponse(status_code=404, content={"msg": _("Post type not found")})
         else:
-            requested = [s for s in (body.get("activeTypes") or []) if s]
+            requested = hierarchy.requested_slugs(body.get("activeTypes"))
 
         slugs = hierarchy.visible_type_slugs(current_user.username, requested)
-        page = body.get("page")
         return _respond(
             hierarchy.get_tree(
                 root,
                 slugs,
                 current_user.username,
                 post_type=post_type,
-                page=int(page) if page is not None else 0,
+                page=page,
                 status=status,
                 for_filing=for_filing,
             )

@@ -525,3 +525,26 @@ def test_create_initializes_empty_forms_list(mongo):
     assert status == 201
     list_insert = next(r for c, r in mongo.inserted if c == "lists")
     assert list_insert["forms"] == []
+
+
+def test_an_option_named_without_a_term_keeps_its_term(mongo):
+    option_id = "600000000000000000000001"
+    mongo.records["lists"] = {"_id": ObjectId(VALID_ID), "name": "L", "options": [option_id]}
+
+    _payload, status = services.update_by_id(VALID_ID, {"options": [{"id": option_id}]}, "admin")
+
+    assert status == 200
+    assert [(c, u) for c, _f, u in mongo.updated] == [("lists", {"options": [option_id]})]
+
+
+def test_reordering_an_authorisation_vocabulary_by_id_relabels_nothing(mongo, monkeypatch):
+    option_id = "600000000000000000000001"
+    mongo.records["lists"] = {"_id": ObjectId(VALID_ID), "name": "L", "options": [option_id]}
+    mongo.collections["options"] = [{"_id": ObjectId(option_id), "term": "Reserved"}]
+    monkeypatch.setattr("archihub.core.roles.get_access_rights_id", lambda: VALID_ID)
+    monkeypatch.setattr("archihub.api.users.services.has_builtin_permission", lambda u, p: False)
+
+    assert services._relabels_authorisation_vocabulary([{"id": option_id}], "carol") is None
+    assert services._relabels_authorisation_vocabulary(
+        [{"id": option_id, "term": "Open"}], "carol"
+    ) == option_id

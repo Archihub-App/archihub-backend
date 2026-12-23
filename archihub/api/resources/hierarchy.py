@@ -392,6 +392,17 @@ def type_roles(slug: str) -> dict:
     }
 
 
+def requested_slugs(value) -> list[str]:
+    """The content types a tree request names, as slugs or as ``{slug}`` objects.
+
+    Whatever is neither is left out: a slug becomes part of a query.
+    """
+    if not isinstance(value, list):
+        return []
+    named = [item.get("slug") if isinstance(item, dict) else item for item in value]
+    return [slug for slug in named if isinstance(slug, str) and slug]
+
+
 def visible_type_slugs(username: str, slugs: list[str]) -> list[str]:
     """Narrow a list of content types to those this caller may see.
 

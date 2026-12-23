@@ -74,7 +74,11 @@ def public_types(slugs) -> list[str]:
 
     Omission rather than refusal - see the module docstring.
     """
-    return [slug for slug in (slugs or []) if not hierarchy.type_roles(slug).get("viewRoles")]
+    return [
+        slug
+        for slug in hierarchy.requested_slugs(slugs)
+        if not hierarchy.type_roles(slug).get("viewRoles")
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -113,20 +117,22 @@ def get_tree(body: dict) -> tuple[list | dict, int]:
     if view not in ("tree", "list"):
         return {"msg": _("You must specify a view")}, 400
 
-    if view == "tree":
-        slugs = [item["slug"] for item in (body.get("tree") or []) if isinstance(item, dict) and item.get("slug")]
-    else:
-        slugs = body.get("activeTypes") or []
+    root = body.get("root") or "all"
+    if not isinstance(root, str):
+        return {"msg": _("A root is required")}, 400
+    post_type = body.get("postType") or None
+    if post_type is not None and not isinstance(post_type, str):
+        return {"msg": _("Post type not found")}, 404
 
-    allowed = public_types(slugs)
+    allowed = public_types(body.get("tree") if view == "tree" else body.get("activeTypes"))
     if not allowed:
         return [], 200
 
     return hierarchy.get_tree(
-        body.get("root") or "all",
+        root,
         allowed,
         None,
-        post_type=body.get("postType"),
+        post_type=post_type,
         page=page_number(body.get("page")) or 0,
         status="published",
     )

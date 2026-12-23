@@ -371,7 +371,7 @@ def _relabels_authorisation_vocabulary(options: list, user: str) -> str | None:
     wanted = {
         str(option["id"]): option.get("term")
         for option in options
-        if option.get("id") and not option.get("deleted")
+        if option.get("id") and not option.get("deleted") and option.get("term") is not None
     }
     if not wanted:
         return None
@@ -401,7 +401,7 @@ def update_by_id(list_id: str, body: dict, user: str) -> tuple[dict, int]:
 
     Options are three-way reconciled: entries with an id are updated, entries
     without one are created, and entries flagged ``deleted`` are dropped from the
-    list. The resulting id array replaces the stored one, so ordering and
+    list. An entry that names an id and no term keeps the term it has. The resulting id array replaces the stored one, so ordering and
     membership both come from the request.
 
     A patch that does NOT include ``options`` updates the remaining fields and
@@ -451,9 +451,10 @@ def update_by_id(list_id: str, body: dict, user: str) -> tuple[dict, int]:
                     existing_id = _to_object_id(option["id"])
                     if existing_id is None:
                         continue
-                    mongo.update_record(
-                        OPTIONS_COLLECTION, {"_id": existing_id}, {"term": option.get("term")}
-                    )
+                    if option.get("term") is not None:
+                        mongo.update_record(
+                            OPTIONS_COLLECTION, {"_id": existing_id}, {"term": option["term"]}
+                        )
                     option_ids.append(option["id"])
                 else:
                     result = mongo.insert_record(OPTIONS_COLLECTION, {"term": option.get("term")})

@@ -96,13 +96,15 @@ def _crop_response(source: bytes, box: dict):
     """Crop the fractional box out of an image and serve it as a JPEG."""
     from io import BytesIO
 
-    from PIL import Image, UnidentifiedImageError
+    from PIL import Image
 
     from archihub.core.responses import bytes_response
 
     try:
         image = Image.open(BytesIO(source))
-    except UnidentifiedImageError:
+        # Pixels are decoded here, so an incomplete file is reported the same way.
+        image.load()
+    except (OSError, SyntaxError):
         logger.warning("A snap points at something that is not a decodable image")
         raise RenderFailed(_("File not found"), 404) from None
 

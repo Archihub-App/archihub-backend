@@ -223,6 +223,8 @@ def validate_form(form: dict) -> None:
 
         if "destiny" in field:
             destiny = field["destiny"]
+            if not isinstance(destiny, str):
+                raise ValidationError(_('"{field}" must be a text value', field="destiny"))
             if destiny == "ident":
                 raise ValidationError(_("Error: the field cannot have destiny equal to ident"))
             if not destiny.startswith("metadata") and field_type not in DESTINY_EXEMPT_TYPES:
@@ -251,6 +253,8 @@ def validate_form(form: dict) -> None:
             if not subfields:
                 raise ValidationError(_("Error: the subfields attribute cannot be empty"))
             for subfield in subfields:
+                if not isinstance(subfield, dict):
+                    raise ValidationError(_("Error: the subfields attribute must be a list"))
                 for required in ("destiny", "name", "type"):
                     if required not in subfield:
                         raise ValidationError(_("Error: the subfield must have a {key}", key=required))
@@ -267,7 +271,9 @@ def validate_form(form: dict) -> None:
             raise ValidationError(_("Invalid plugin"))
 
         if field.get("accessRights"):
-            valid = {option.get("id") for option in _get_access_rights().get("options", [])}
+            valid = [option.get("id") for option in _get_access_rights().get("options", [])]
+            if not isinstance(field["accessRights"], list):
+                raise ValidationError(_("The value of the accessRights field is not valid"))
             for right in field["accessRights"]:
                 if right not in valid:
                     raise ValidationError(_("The value of the accessRights field is not valid"))
@@ -396,15 +402,21 @@ def update_by_slug(slug: str, body: dict, user: str) -> tuple[dict, int]:
         if not form:
             return {"msg": _("Form not found")}, 404
 
-        body.setdefault("slug", slug)
+        body["slug"] = body.get("slug") or slug
+        renamed = body["slug"] != slug
+        if renamed and exists(body["slug"]):
+            return {"msg": _("Slug already exists")}, 400
         validate_form(body)
-        update_main_schema(updated_form=body)
+        update_main_schema(updated_form={**body, "slug": slug})
 
         from archihub.api.forms.schemas import FormUpdate
 
         update = FormUpdate(**body)
         update_payload = update.model_dump(exclude_unset=True)
         _mongo().update_record(COLLECTION, {"slug": slug}, update_payload)
+        if renamed:
+            # Content types name their form by slug.
+            _mongo().update_records("post_types", {"metadata": slug}, {"metadata": update.slug})
         effective = {**form, **update_payload}
         _sync_list_form_usage(
             effective.get("slug") or slug,

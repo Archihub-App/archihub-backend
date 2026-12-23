@@ -206,6 +206,9 @@ def update_by_slug(slug: str, body: dict, user: str) -> tuple[dict, int]:
 
         update = PostTypeUpdate(**body)
         changes = update.model_dump(exclude_unset=True)
+        # The path says which type this is; resources name their type by slug,
+        # so it never changes.
+        changes.pop("slug", None)
         _mongo().update_record(COLLECTION, {"slug": slug}, changes)
 
         _register_log(user, "type_update", {"post_type": body})

@@ -118,8 +118,10 @@ def _valid_blocks(blocks: list) -> bool:
 
     if len(blocks) > MAX_BLOCKS:
         return False
-    if not all(isinstance(b, dict) and b.get("type") in BLOCK_TYPES for b in blocks):
-        return False
+    for block in blocks:
+        kind = block.get("type") if isinstance(block, dict) else None
+        if not isinstance(kind, str) or kind not in BLOCK_TYPES:
+            return False
     return len(json.dumps(blocks, default=str)) <= MAX_ARTICLE_BYTES
 
 

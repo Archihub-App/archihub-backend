@@ -803,3 +803,22 @@ def test_a_malformed_update_is_a_400(mongo, monkeypatch, body):
 
     assert services.update_record_by_id(RECORD_ID, "alice", body)[1] == 400
     assert mongo.updates == []
+
+
+def test_the_file_processing_result_carries_only_presentable_metadata():
+    allowed = services.IMPORTANT_EXIF[0] if isinstance(services.IMPORTANT_EXIF, (list, tuple)) else (
+        sorted(services.IMPORTANT_EXIF)[0]
+    )
+    metadata = {f"EXIF:{allowed}": "kept", "EXIF:GPSLatitude": 4.6, "EXIF:SerialNumber": "123"}
+    record = {
+        "processing": {
+            "fileProcessing": {"result": {"metadata": metadata}},
+            "other": {"result": {"metadata": {"any": 1}}},
+        }
+    }
+
+    payload, status = services.get_processing_result(record, "fileProcessing")
+
+    assert status == 200
+    assert payload == {"metadata": {f"EXIF:{allowed}": "kept"}}
+    assert services.get_processing_result(record, "other")[0] == {"metadata": {"any": 1}}

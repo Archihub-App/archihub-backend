@@ -113,7 +113,9 @@ def public_identity(
 
 
 def _incoming(uploads: list[UploadFile] | None, body: dict) -> list[IncomingFile]:
-    tags = body.get("filesIds") or []
+    tags = body.get("filesIds")
+    if not isinstance(tags, list):
+        tags = []
     incoming = []
     for index, upload in enumerate(uploads or []):
         tag = tags[index] if index < len(tags) and isinstance(tags[index], dict) else {}

@@ -40,6 +40,9 @@ VIEW_POST_TYPE = "view"
 #: written only by the upload path.
 CLIENT_FIELDS = ("name", "slug", "description", "parent", "root", "visible", "defaultView")
 
+#: Those of them that hold text.
+TEXT_FIELDS = ("name", "slug", "description", "parent", "root", "defaultView")
+
 #: Fields a view must have to be usable at all.
 REQUIRED_FIELDS = ("name", "slug", "root")
 
@@ -189,32 +192,37 @@ def get_all() -> tuple[list, int]:
     ), 200
 
 
+def _public_resources() -> dict:
+    """The rule of ``resources.access.is_public`` stated as a query.
+
+    Published, no access right of its own or inherited, and a content type that
+    declares no ``viewRoles``. What caches a count of it depends on
+    ``resources`` and ``post_types``, the collections it reads.
+    """
+    from archihub.api.resources.access import access_rights_clause
+
+    reserved = _mongo().distinct("post_types", "slug", {"viewRoles.0": {"$exists": True}})
+    return {
+        "status": "published",
+        "post_type": {"$nin": sorted(reserved)},
+        "$and": [access_rights_clause(None)],
+    }
+
+
 @cached("resources", "post_types")
 def _count_resources(parent: str, visible: tuple[str, ...]) -> int:
     """Count the public resources of a normalised ``(parent, visible)`` scope.
 
-    The rule of ``resources.access.is_public`` stated as a query: published, no
-    access right of its own or inherited, and a content type that declares no
-    ``viewRoles``. Cached against both collections that rule reads, so repeated
-    ``GET /views`` calls do not re-count.
+    Cached, so repeated ``GET /views`` calls do not re-count.
     """
-    from archihub.api.resources.access import access_rights_clause
-
-    mongo = _mongo()
-    reserved = set(mongo.distinct("post_types", "slug", {"viewRoles.0": {"$exists": True}}))
-    filters: dict = {
-        "status": "published",
-        "post_type": (
-            {"$in": [slug for slug in visible if slug not in reserved]}
-            if visible
-            else {"$nin": sorted(reserved)}
-        ),
-        "$and": [access_rights_clause(None)],
-    }
+    filters = _public_resources()
+    if visible:
+        reserved = filters["post_type"]["$nin"]
+        filters["post_type"] = {"$in": [slug for slug in visible if slug not in reserved]}
     if parent:
         filters["parents.id"] = parent
 
-    return mongo.count(RESOURCES_COLLECTION, filters)
+    return _mongo().count(RESOURCES_COLLECTION, filters)
 
 
 def _records_count(view: dict) -> int:
@@ -285,8 +293,12 @@ def get_view_info(slug: str) -> tuple[dict, int]:
     view["types"] = types
     view["tree_types"] = tree_types
     view["forms"] = {"forms": forms, "fields": fields}
-    view["icon"] = get_icon(view.get("root"))
-    view["files"] = _file_counts(view, types)
+    icon = get_icon(view.get("root"))
+    # A root type that has been deleted has no icon to show.
+    view["icon"] = icon if isinstance(icon, str) else None
+    view["files"] = _file_counts(
+        view.get("parent") or "", tuple(sorted(entry["slug"] for entry in types))
+    )
 
     return parse_result(view), 200
 
@@ -302,21 +314,32 @@ def _type_parents(post_type: dict) -> list[dict]:
     return [p for p in (parents or []) if isinstance(p, dict)]
 
 
-def _file_counts(view: dict, types: list[dict]) -> dict:
-    """How many files the view covers, broken down by media kind.
+@cached("records", "resources", "post_types")
+def _file_counts(parent: str, types: tuple[str, ...]) -> dict:
+    """How many files a ``(parent, types)`` scope covers, by media kind.
 
     PUBLIC, AND SO COUNTS ONLY WHAT IS PUBLIC: the totals must not disclose how
-    much reserved or unpublished material an archive holds.
+    much reserved or unpublished material an archive holds. A file counts under
+    the rule of ``records.access.is_public``: it restricts nothing itself, and
+    no resource it is filed under is closed to an anonymous visitor.
     """
     mongo = _mongo()
 
-    if view.get("parent"):
-        base: dict = {"$or": [{"parents.id": view["parent"]}, {"parent.id": view["parent"]}]}
+    if parent:
+        base: dict = {"$or": [{"parents.id": parent}, {"parent.id": parent}]}
     else:
-        base = {"parent.post_type": {"$in": [t["slug"] for t in types]}}
+        base = {"parent.post_type": {"$in": list(types)}}
 
+    closed = mongo.get_all_records(
+        RESOURCES_COLLECTION,
+        {"filesObj.0": {"$exists": True}, "$nor": [_public_resources()]},
+        fields={"_id": 1},
+    )
+    base["parent.id"] = {"$nin": [str(resource["_id"]) for resource in closed]}
     base["status"] = {"$ne": "deleted"}
-    base["$and"] = [{"$or": [{"accessRights": None}, {"accessRights": {"$exists": False}}]}]
+    base["temporary"] = {"$ne": True}
+    # `None` also matches a record that declares no access right at all.
+    base["accessRights"] = {"$in": [None, "", []]}
 
     counts = []
     for kind in COUNTED_FILE_TYPES:
@@ -337,13 +360,23 @@ def _client_fields(body: dict) -> dict:
     return {key: body[key] for key in CLIENT_FIELDS if key in body}
 
 
-def _validate(payload: dict, *, creating: bool) -> str | None:
-    if creating:
-        for field in REQUIRED_FIELDS:
-            if not payload.get(field):
-                return _("{field} is missing", field=field)
+def _validate(payload: dict, stored: dict | None = None) -> str | None:
+    """What is wrong with the fields of a view, or ``None``.
 
-    if "visible" in payload and not isinstance(payload["visible"], list):
+    ``stored`` is the view being edited. A required field it already has may be
+    changed but not emptied: the public route finds a view by its slug.
+    """
+    for field in REQUIRED_FIELDS:
+        needed = stored is None or (field in payload and stored.get(field))
+        if needed and not payload.get(field):
+            return _("{field} is missing", field=field)
+
+    for field in TEXT_FIELDS:
+        if payload.get(field) is not None and not isinstance(payload[field], str):
+            return _('"{field}" must be a text value', field=field)
+
+    visible = payload.get("visible", [])
+    if not isinstance(visible, list) or not all(isinstance(slug, str) for slug in visible):
         return _("visible must be a list of content types")
 
     return None
@@ -434,7 +467,7 @@ def create(body: dict, user: str, incoming: list | None = None) -> tuple[dict, i
     from archihub.api.records import storage
 
     payload = _client_fields(body)
-    message = _validate(payload, creating=True)
+    message = _validate(payload)
     if message:
         return {"msg": message}, 400
 
@@ -481,19 +514,25 @@ def create(body: dict, user: str, incoming: list | None = None) -> tuple[dict, i
 
 
 def update(view_id: str, body: dict, user: str, incoming: list | None = None) -> tuple[dict, int]:
-    """Edit a view, optionally replacing its thumbnail."""
+    """Edit a view, optionally replacing its thumbnail.
+
+    The current thumbnail is detached last, once the view points at an image
+    that is stored and can be shown, so a failure at any step leaves it in place.
+    """
     from archihub.api.records import storage
 
     object_id = _to_object_id(view_id)
     if object_id is None:
         return {"msg": _("View not found")}, 404
 
-    view = _mongo().get_record(COLLECTION, {"_id": object_id}, fields={"filesObj": 1, "slug": 1})
+    view = _mongo().get_record(
+        COLLECTION, {"_id": object_id}, fields={"filesObj": 1, "name": 1, "slug": 1, "root": 1}
+    )
     if not view:
         return {"msg": _("View not found")}, 404
 
     payload = _client_fields(body)
-    message = _validate(payload, creating=False)
+    message = _validate(payload, view)
     if message:
         return {"msg": message}, 400
 
@@ -507,7 +546,6 @@ def update(view_id: str, body: dict, user: str, incoming: list | None = None) ->
             return {"msg": _("A view with that slug already exists")}, 409
 
     if upload is not None:
-        _detach_existing(view, view_id, user)
         attached = storage.attach_files(
             view_id,
             [upload],
@@ -516,10 +554,10 @@ def update(view_id: str, body: dict, user: str, incoming: list | None = None) ->
         )
         message = _derive_thumbnail(attached, user)
         if message:
-            # The previous thumbnail was already detached, so there is nothing
-            # coherent to roll back to; refuse before writing the new reference
-            # rather than pointing the view at an image that cannot render.
-            storage.detach_from_parent(attached[0].get("id"), view_id, user)
+            if attached[0].get("id") not in _thumbnail_ids(view):
+                # The same bytes uploaded again are the same record, which is
+                # still the view's thumbnail.
+                storage.detach_from_parent(attached[0].get("id"), view_id, user)
             return {"msg": message}, 500
 
         payload["filesObj"] = attached[:1]
@@ -528,6 +566,8 @@ def update(view_id: str, body: dict, user: str, incoming: list | None = None) ->
         return {"msg": _("Nothing to update")}, 400
 
     _mongo().update_record(COLLECTION, {"_id": object_id}, payload)
+    if "filesObj" in payload:
+        _detach_existing(view, view_id, user, keep=_thumbnail_ids(payload))
     _audit(
         user,
         "view_update",
@@ -554,16 +594,25 @@ def delete(view_id: str, user: str) -> tuple[dict, int]:
     return {"msg": _("View deleted successfully")}, 200
 
 
-def _detach_existing(view: dict, view_id: str, user: str) -> None:
-    """Unhook the view's current thumbnail records from it."""
+def _thumbnail_ids(view: dict) -> list[str]:
+    return [
+        str(entry["id"])
+        for entry in view.get("filesObj") or []
+        if isinstance(entry, dict) and entry.get("id")
+    ]
+
+
+def _detach_existing(view: dict, view_id: str, user: str, keep: list[str] | None = None) -> None:
+    """Unhook the view's thumbnail records from it, except those in ``keep``."""
     from archihub.api.records.storage import detach_from_parent
 
-    for entry in view.get("filesObj") or []:
-        if isinstance(entry, dict) and entry.get("id"):
-            try:
-                detach_from_parent(entry["id"], view_id, user)
-            except Exception:
-                logger.exception("Could not detach thumbnail %s from view %s", entry["id"], view_id)
+    for record_id in _thumbnail_ids(view):
+        if record_id in (keep or []):
+            continue
+        try:
+            detach_from_parent(record_id, view_id, user)
+        except Exception:
+            logger.exception("Could not detach thumbnail %s from view %s", record_id, view_id)
 
 
 def _audit(user: str | None, action: str, details: dict) -> None:

@@ -422,6 +422,8 @@ DECLARED = {
     ("archihub.api.resources.access", "restricted_ancestors"): ("resources",),
     # Which types are reserved comes from `post_types`, the rest from `resources`.
     ("archihub.api.views.services", "_count_resources"): ("resources", "post_types"),
+    # The files themselves, and whether what they are filed under is public.
+    ("archihub.api.views.services", "_file_counts"): ("records", "resources", "post_types"),
 }
 
 

@@ -437,3 +437,13 @@ def test_any_other_edit_does_not_reindex(fired, change):
     services.update_by_slug("report", {"name": "Report", **change}, "admin")
 
     assert fired == []
+
+
+def test_an_update_never_changes_the_slug_resources_refer_to(mongo):
+    mongo.records["post_types"] = {"slug": "report", "name": "Report"}
+
+    _payload, status = services.update_by_slug("report", {"name": "R", "slug": "other"}, "admin")
+
+    assert status == 200
+    _collection, _filters, update = mongo.updated[0]
+    assert update == {"name": "R"}

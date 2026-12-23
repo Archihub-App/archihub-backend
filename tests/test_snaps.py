@@ -466,3 +466,31 @@ def test_a_box_that_crops_to_nothing_is_refused(monkeypatch):
         render.render(degenerate, {"processing": {}})
 
     assert exc.value.status_code == 400
+
+
+def test_an_endless_time_range_is_refused():
+    data, message = services.validate_data("audio", {"begin": 0, "end": float("inf")})
+
+    assert data is None
+    assert message
+
+
+def test_a_folder_that_is_not_an_id_is_refused(mongo):
+    _payload, status = services.list_for_user("alice", {"folder_id": {"$ne": None}})
+
+    assert status == 400
+
+
+def test_an_incomplete_image_is_reported_as_missing():
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.effect_noise((200, 200), 50).save(buffer, "JPEG")
+    box = {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}
+
+    with pytest.raises(render.RenderFailed) as exc:
+        render._crop_response(buffer.getvalue()[: len(buffer.getvalue()) // 2], box)
+
+    assert exc.value.status_code == 404

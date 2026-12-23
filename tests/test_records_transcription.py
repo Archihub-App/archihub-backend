@@ -451,3 +451,40 @@ def test_editing_a_processing_of_another_kind_is_a_404(mongo):
     )
 
     assert status == 404
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"text": {"a": 1}}, {"text": None}, {"start": "2"}, {"end": [1]}, {"end": True},
+        {"end": float("nan")}, {"speaker": {"name": "x"}}, {"index": float("inf")},
+    ],
+)
+def test_a_segment_nobody_could_read_back_is_refused(transcript, change):
+    body = {"slug": "whisper", "index": 1, "text": "x", "start": 2.0, "end": 3.0, **change}
+
+    _payload, status = transcription.edit_segment(RECORD_ID, body, "tina")
+
+    assert status == 400
+    assert transcript.updates == []
+
+
+def test_a_segment_without_timing_can_be_corrected(transcript):
+    body = {"slug": "whisper", "index": 1, "text": "x", "start": None, "end": None}
+
+    assert transcription.edit_segment(RECORD_ID, body, "tina")[1] == 200
+
+
+def test_a_speaker_name_is_text(transcript):
+    body = {"slug": "whisper", "speaker": {"a": 1}, "oldSpeaker": "x"}
+
+    assert transcription.rename_speaker(RECORD_ID, body, "tina")[1] == 400
+
+
+@pytest.mark.parametrize("slug", [["whisper"], {"a": 1}])
+def test_a_processing_name_that_is_not_text_is_not_found(transcript, slug):
+    body = {"slug": slug, "index": 0}
+
+    assert transcription.delete_segment(RECORD_ID, body, "tina")[1] == 404
+    with pytest.raises(transcription.TranscriptionError):
+        transcription.result_of(record(), slug)

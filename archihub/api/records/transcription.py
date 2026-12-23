@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import math
 import re
 import unicodedata
 
@@ -114,7 +115,8 @@ def result_of(record: dict, slug: str) -> dict:
     the viewer renders them identically.
     """
     processing = record.get("processing")
-    entry = processing.get(slug) if isinstance(processing, dict) else None
+    known = isinstance(processing, dict) and isinstance(slug, str)
+    entry = processing.get(slug) if known else None
 
     if not isinstance(entry, dict):
         raise TranscriptionError(_("Record has not been processed"), 404)
@@ -239,7 +241,7 @@ def build(record: dict, slug: str, page: int = 0, with_segments: bool = True) ->
 def _page_index(page) -> int:
     try:
         index = int(page)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     return max(index, 0)
 
@@ -410,7 +412,7 @@ def _load_for_edit(record_id: str, slug: str) -> tuple[dict, list]:
         raise TranscriptionError(_("Record does not exist"), 404)
 
     processing = record.get("processing")
-    if not isinstance(processing, dict) or slug not in processing:
+    if not isinstance(processing, dict) or not isinstance(slug, str) or slug not in processing:
         raise TranscriptionError(_("Record does not have transcription"), 404)
     if processing[slug].get("type") != TRANSCRIPTION_TYPE:
         raise TranscriptionError(_("Record has not been processed with {slug}", slug=slug), 404)
@@ -465,6 +467,10 @@ def edit_segment(record_id: str, body: dict, user: str) -> tuple[dict, int]:
     if index is None:
         return {"msg": _("Invalid segment index")}, 400
 
+    message = _segment_error(body)
+    if message is not None:
+        return {"msg": message}, 400
+
     segments[index]["text"] = body["text"]
     segments[index]["start"] = body["start"]
     segments[index]["end"] = body["end"]
@@ -473,6 +479,28 @@ def edit_segment(record_id: str, body: dict, user: str) -> tuple[dict, int]:
 
     _save(record_id, processing, slug, segments, user)
     return {"msg": _("Transcription segment edited")}, 200
+
+
+def _segment_error(body: dict) -> str | None:
+    """What makes a corrected segment unusable, or ``None``.
+
+    Every reader of the transcript adds its times and joins its text, so one
+    value of another kind would make the whole transcript unreadable.
+    """
+    if not isinstance(body["text"], str):
+        return _('"{field}" must be a text value', field="text")
+    for field in ("start", "end"):
+        value = body[field]
+        # A segment without timing is legitimate: some engines report none.
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
+            return _('"{field}" must be a number', field=field)
+    if body.get("speaker") is not None and not isinstance(body["speaker"], str):
+        return _('"{field}" must be a text value', field="speaker")
+    return None
 
 
 def delete_segment(record_id: str, body: dict, user: str) -> tuple[dict, int]:
@@ -507,6 +535,8 @@ def rename_speaker(record_id: str, body: dict, user: str) -> tuple[dict, int]:
     old_speaker = body.get("oldSpeaker")
     if not speaker or not old_speaker:
         return {"msg": _("speaker and oldSpeaker are required")}, 400
+    if not isinstance(speaker, str):
+        return {"msg": _('"{field}" must be a text value', field="speaker")}, 400
 
     try:
         processing, segments = _load_for_edit(record_id, slug)
@@ -538,7 +568,7 @@ def _segment_index(value, count: int) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         try:
             value = int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
     if value < 0 or value >= count:
         return None

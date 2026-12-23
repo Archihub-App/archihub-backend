@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import math
 
 from bson.objectid import ObjectId
 
@@ -131,7 +132,7 @@ def _validate_range(data: dict) -> tuple[dict | None, str | None]:
             return None, _("Invalid start_ms or end_ms")
 
     begin, end = float(begin), float(end)
-    if begin < 0 or end <= begin:
+    if begin < 0 or end <= begin or not math.isfinite(end):
         return None, _("Invalid start_ms or end_ms")
 
     return {"begin": begin, "end": end}, None
@@ -282,6 +283,8 @@ def list_for_user(user: str, body: dict) -> tuple[dict, int]:
     resource_id = body.get("resource_id")
     if resource_id is not None and not isinstance(resource_id, str):
         return {"msg": _("Resource does not exist")}, 400
+    if folder_id is not None and not isinstance(folder_id, str):
+        return {"msg": _('"{field}" must be a text value', field="folder_id")}, 400
     if snap_type is not None:
         if snap_type not in SNAP_TYPES:
             return {"msg": _("Unsupported snap type")}, 400
