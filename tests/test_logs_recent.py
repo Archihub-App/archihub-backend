@@ -566,3 +566,9 @@ def test_the_response_states_every_field_the_contract_promises(mongo, roles):
         "id", "timestamp", "action", "category", "level",
         "description", "user", "resource", "metadata",
     }
+
+
+def test_an_absurd_offset_stays_within_what_a_query_accepts():
+    assert recent._offset({"offset": 10**30}) == recent.MAX_OFFSET
+    assert recent._offset({"page": 10**30, "limit": 10}) == recent.MAX_OFFSET
+    assert recent._offset({"offset": float("inf")}) == 0

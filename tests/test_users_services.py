@@ -157,3 +157,11 @@ def test_corrupt_last_request_resets_rather_than_raising(mongo):
     mongo.records["users"] = {"_id": "abc", "requests": 10, "lastRequest": "not-a-date"}
     services.add_request("alice")
     assert mongo.updates[0][2]["requests"] == 1
+
+
+def test_a_malformed_scheduled_row_authorises_nobody(mongo):
+    mongo.records["system"] = {
+        "plugins_settings": {"scheduleSystemTasks": {"schedule_tasks": [None, "x", {"task": "a.b"}]}}
+    }
+    assert services._is_valid_system_user("system_scheduler_a.b") is True
+    assert services._is_valid_system_user("system_scheduler_x") is False

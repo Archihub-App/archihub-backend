@@ -246,3 +246,39 @@ def test_an_alias_pointing_at_several_indices_is_refused_not_added_to(client):
 )
 def test_the_version_number_is_read_from_the_end_not_the_first_underscore(current, alias, expected):
     assert search_module._next_version(current, alias) == expected
+
+
+def test_an_unfinished_copy_does_not_block_the_next_attempt(client):
+    """What holds the next name is behind no alias: it is cleared and rebuilt."""
+    recorder = wire(client, {("GET", "/_alias/test-resources"): FakeResponse(200, {"test-resources_3": {}})})
+    client.regenerate_index("resources", {})
+
+    calls = [(call, path) for call, path in recorder.calls if path == "/test-resources_4"]
+    assert calls == [("DELETE", "/test-resources_4"), ("PUT", "/test-resources_4")]
+
+
+def test_the_index_in_use_survives_a_failed_copy(client):
+    recorder = wire(
+        client,
+        {
+            ("GET", "/_alias/test-resources"): FakeResponse(200, {"test-resources_3": {}}),
+            ("POST", "/_reindex"): FakeResponse(500, {"error": "boom"}),
+        },
+    )
+    with pytest.raises(search_module.SearchUnavailable):
+        client.regenerate_index("resources", {})
+    assert ("DELETE", "/test-resources_3") not in recorder.calls
+    assert "/_aliases" not in recorder.paths
+
+
+@pytest.mark.parametrize("error", ["ConnectionError", "Timeout", "SSLError"])
+def test_a_cluster_that_does_not_answer_is_unavailable(monkeypatch, error):
+    import requests
+
+    def refuse(*args, **kwargs):
+        raise getattr(requests.exceptions, error)("https://user:secret@cluster:9200")
+
+    monkeypatch.setattr(search_module.requests, "request", refuse)
+    with pytest.raises(search_module.SearchUnavailable) as raised:
+        search_module.SearchClient().search("resources", {})
+    assert "secret" not in str(raised.value)

@@ -187,3 +187,27 @@ def test_the_picker_does_not_offer_test_runner_tasks(monkeypatch):
     monkeypatch.setattr("archihub.worker.celery_app.celery_app.control", Control())
 
     assert scheduleSystemTasks.registered_task_names() == ["system.index_resources"]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"periodicity": "sometimes", "hour_execution": "03:00"},
+        {"periodicity": "once_a_day", "hour_execution": "25:00"},
+        {"periodicity": "once_a_day", "hour_execution": "noon"},
+        {"periodicity": "once_a_day", "hour_execution": ["03:00"]},
+        {"periodicity": "every_x_hours", "interval_value": 10**6},
+    ],
+)
+def test_a_schedule_that_would_not_run_as_written_is_refused(monkeypatch, mongo, row):
+    plugin = _schedule_plugin(monkeypatch, mongo)
+    row = {"task": "system.index_resources", **row}
+    assert plugin.save_settings({"schedule_tasks": [row]})[1] == 400
+    assert mongo.operations == []
+
+
+@pytest.mark.parametrize("hour", ["03:00", "23:59", "7"])
+def test_an_hour_the_scheduler_reads_is_accepted(monkeypatch, mongo, hour):
+    plugin = _schedule_plugin(monkeypatch, mongo)
+    row = {"task": "system.index_resources", "periodicity": "once_a_day", "hour_execution": hour}
+    assert plugin.save_settings({"schedule_tasks": [row]})[1] == 200

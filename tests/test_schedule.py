@@ -203,6 +203,8 @@ def test_invalid_rows_are_skipped_without_losing_valid_ones(monkeypatch):
                         {"periodicity": "once_a_day"},                       # no task name
                         {"task": "bad.task", "periodicity": "nonsense"},      # bad periodicity
                         {"task": "bad2.task", "periodicity": "every_x_minutes", "interval_value": 0},
+                        "not a row",
+                        None,
                     ]
                 }
             }

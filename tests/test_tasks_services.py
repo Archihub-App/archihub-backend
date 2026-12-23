@@ -309,3 +309,36 @@ def test_a_user_cannot_stop_someone_elses_task(monkeypatch):
         app.dependency_overrides.clear()
 
     assert response.status_code == 403
+
+
+def test_stopping_a_task_only_touches_one_still_pending(mongo, monkeypatch):
+    """A task that finished as it was being stopped keeps its result."""
+    from types import SimpleNamespace
+
+    from archihub.worker import celery_app as worker
+
+    revoked = []
+    control = SimpleNamespace(revoke=lambda task_id, terminate: revoked.append(task_id))
+    monkeypatch.setattr(worker, "celery_app", SimpleNamespace(control=control))
+
+    assert services.stop_task("t1", "ana")[1] == 200
+    assert revoked == ["t1"]
+    _collection, filters, _update = mongo.updates[0]
+    assert filters == {"taskId": "t1", "status": services.STATUS_PENDING}
+
+
+@pytest.mark.parametrize("error", ["document", "size", "integer"])
+def test_a_result_mongo_cannot_hold_still_ends_the_task(mongo, monkeypatch, error):
+    from bson.errors import InvalidDocument
+    from pymongo.errors import DocumentTooLarge
+
+    raised = {"document": InvalidDocument, "size": DocumentTooLarge, "integer": OverflowError}[error]
+
+    def update_record(collection, filters, update):
+        if update["result"]:
+            raise raised("no")
+        mongo.updates.append((collection, filters, update))
+
+    monkeypatch.setattr(mongo, "update_record", update_record)
+    services.record_outcome("t1", succeeded=True, value={1: "x"})
+    assert mongo.updates[0][2] == {"status": services.STATUS_COMPLETED, "result": ""}

@@ -21,8 +21,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from concurrent.futures import TimeoutError as FuturesTimeout
+from concurrent.futures import ThreadPoolExecutor, wait
 
 logger = logging.getLogger(__name__)
 
@@ -163,17 +162,22 @@ def _run_parallel(jobs: dict[str, object], timeout: float) -> dict[str, tuple]:
     waited on - a readiness probe that hangs is useless.
     """
     results: dict[str, tuple] = {}
-    with ThreadPoolExecutor(max_workers=max(len(jobs), 1)) as pool:
+    pool = ThreadPoolExecutor(max_workers=max(len(jobs), 1))
+    try:
         futures = {pool.submit(job): name for name, job in jobs.items()}  # type: ignore[arg-type]
-        for future in as_completed(futures, timeout=None):
-            name = futures[future]
-            try:
-                results[name] = future.result(timeout=timeout)
-            except FuturesTimeout:
+        finished, _overrun = wait(futures, timeout=timeout)
+        for future, name in futures.items():
+            if future not in finished:
                 results[name] = (False, f"check timed out after {timeout}s")
+                continue
+            try:
+                results[name] = future.result()
             except Exception:  # a check itself blew up
                 logger.warning("Readiness check %s raised", name, exc_info=True)
                 results[name] = (False, UNREACHABLE)
+    finally:
+        # Not waited for: a check that overran would hold the answer it missed.
+        pool.shutdown(wait=False, cancel_futures=True)
     return results
 
 

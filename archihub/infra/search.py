@@ -102,16 +102,20 @@ Constructing this performs NO network call and creates NO index. Index
         no certificate configured ends up on a different verification policy from
         one that has, and neither reports the difference.
         """
-        return requests.request(
-            method,
-            f"{self.base_url}{path}",
-            json=json_body,
-            data=data,
-            headers=headers,
-            auth=self._auth,
-            verify=self._verify,
-            timeout=timeout,
-        )
+        try:
+            return requests.request(
+                method,
+                f"{self.base_url}{path}",
+                json=json_body,
+                data=data,
+                headers=headers,
+                auth=self._auth,
+                verify=self._verify,
+                timeout=timeout,
+            )
+        except requests.RequestException as exc:
+            logger.warning("Elasticsearch did not answer %s: %s", method, type(exc).__name__)
+            raise SearchUnavailable("could not be reached") from exc
 
     def _get(self, path: str) -> requests.Response:
         return self._request("GET", path)
@@ -282,22 +286,31 @@ Constructing this performs NO network call and creates NO index. Index
         current = next(iter(existing))
         new_name = f"{alias}_{_next_version(current, alias)}"
 
+        # The alias does not name it, so whatever holds that name is a copy that
+        # was never finished.
+        self.delete_index(new_name)
         self.create_index(new_name, mapping=mapping)
-        self.reindex(current, new_name)
-        # Atomic swap: remove and add in one action list.
-        self._expect_ok(
-            self._request(
-                "POST",
-                "/_aliases",
-                json_body={
-                    "actions": [
-                        {"remove": {"index": current, "alias": alias}},
-                        {"add": {"index": new_name, "alias": alias}},
-                    ]
-                },
-            ),
-            f"alias swap {current} -> {new_name}",
-        )
+        try:
+            self.reindex(current, new_name)
+            # Atomic swap: remove and add in one action list.
+            self._expect_ok(
+                self._request(
+                    "POST",
+                    "/_aliases",
+                    json_body={
+                        "actions": [
+                            {"remove": {"index": current, "alias": alias}},
+                            {"add": {"index": new_name, "alias": alias}},
+                        ]
+                    },
+                ),
+                f"alias swap {current} -> {new_name}",
+            )
+        except SearchUnavailable:
+            # The copy may still be running or the swap may have been applied:
+            # the next attempt clears an unfinished copy, by its name.
+            logger.warning("Index %s was not put in place; %s is still in use", new_name, current)
+            raise
         self.delete_index(current)
         logger.info("Regenerated search index %s -> %s", current, new_name)
         return new_name, False

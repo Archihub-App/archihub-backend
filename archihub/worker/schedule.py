@@ -170,7 +170,7 @@ def build_plugin_beat_schedule(mongo: object | None = None) -> dict:
             continue
 
         for task_config in (plugin_settings.get(slug) or {}).get("schedule_tasks", []) or []:
-            entry = build_schedule_entry(task_config)
+            entry = build_schedule_entry(task_config) if isinstance(task_config, dict) else None
             if entry is None:
                 logger.warning("Skipping invalid scheduled task config for %s: %r", slug, task_config)
                 continue

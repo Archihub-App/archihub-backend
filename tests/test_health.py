@@ -301,3 +301,22 @@ def test_an_unconsumed_queue_makes_the_instance_not_ready(monkeypatch):
     assert status == 503
     assert payload["ready"] is False
     assert payload["checks"]["celery"]["status"] == services.DEGRADED
+
+
+def test_a_check_that_never_answers_does_not_hold_the_others():
+    """A probe that waits for a hung service is as useless as no probe."""
+    import threading
+    import time
+
+    release = threading.Event()
+    started = time.monotonic()
+    try:
+        results = services._run_parallel(
+            {"hung": lambda: release.wait(5), "fine": lambda: (True, None)}, timeout=0.2
+        )
+    finally:
+        release.set()
+
+    assert time.monotonic() - started < 2
+    assert results["fine"] == (True, None)
+    assert results["hung"][0] is False

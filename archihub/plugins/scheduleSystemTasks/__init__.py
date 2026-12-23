@@ -16,9 +16,11 @@ body runs.
 from __future__ import annotations
 
 import logging
+import re
 
 from archihub.core.i18n import gettext as _
 from archihub.plugins.framework.base import ArchiPlugin
+from archihub.worker.schedule import get_schedule
 
 logger = logging.getLogger(__name__)
 
@@ -103,10 +105,22 @@ class ScheduleSystemTasks(ArchiPlugin):
             elif not row.get("hour_execution"):
                 return {"msg": _("Missing required fields")}, 400
 
+            # The scheduler skips a row it cannot read and runs a bad hour at
+            # midnight, so both are refused here, where someone is looking.
+            if get_schedule(row) is None or not (
+                periodicity in INTERVAL_PERIODICITIES or _is_time(row["hour_execution"])
+            ):
+                return {"msg": _("Invalid schedule for {task}", task=task)}, 400
+
             normalised.append(row)
 
         self.set_plugin_settings({**data, "schedule_tasks": normalised})
         return {"msg": _("Settings updated")}, 200
+
+
+def _is_time(value) -> bool:
+    """Whether ``value`` is an hour of the day, with or without minutes."""
+    return bool(re.fullmatch(r"([01]?\d|2[0-3])(:[0-5]\d)?", str(value).strip()))
 
 
 def registered_task_names() -> list[str]:

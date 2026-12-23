@@ -225,14 +225,18 @@ def _limit(value) -> int:
     return max(1, min(requested, MAX_LIMIT))
 
 
+#: The furthest a listing skips; past it the page is empty either way.
+MAX_OFFSET = 10_000_000
+
+
 def _offset(params) -> int:
     """Where to start, from either `offset` or `page`."""
     try:
         if params.get("offset") not in (None, ""):
-            return max(0, int(params["offset"]))
+            return min(max(0, int(params["offset"])), MAX_OFFSET)
         if params.get("page") not in (None, ""):
-            return max(0, int(params["page"])) * _limit(params.get("limit"))
-    except (TypeError, ValueError):
+            return min(max(0, int(params["page"])) * _limit(params.get("limit")), MAX_OFFSET)
+    except (TypeError, ValueError, OverflowError):
         return 0
     return 0
 

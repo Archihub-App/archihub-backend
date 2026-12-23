@@ -10,7 +10,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from bson.errors import InvalidDocument, InvalidStringData
 from celery.result import AsyncResult
+from pymongo.errors import DocumentTooLarge
 
 from archihub.core.clock import utcnow
 from archihub.core.i18n import gettext as _
@@ -128,7 +130,13 @@ def record_outcome(task_id: str, *, succeeded: bool, value: Any = None) -> None:
         # file paths and other internals into a record the frontend renders.
         update = {"status": STATUS_FAILED, "result": ""}
 
-    _mongo().update_record("tasks", {"taskId": task_id}, update)
+    mongo = _mongo()
+    try:
+        mongo.update_record("tasks", {"taskId": task_id}, update)
+    except (InvalidDocument, InvalidStringData, DocumentTooLarge, OverflowError):
+        # A value Mongo cannot hold must not leave the task pending for ever.
+        logger.warning("The result of task %s could not be stored", task_id, exc_info=True)
+        mongo.update_record("tasks", {"taskId": task_id}, {**update, "result": ""})
 
 
 def has_task(username: str, task_name: str) -> bool:
@@ -289,8 +297,11 @@ def stop_task(task_id: str, current_user: str) -> tuple[dict, int]:
         logger.exception("Could not revoke task %s", task_id)
         return {"msg": _("Error while processing the request")}, 500
 
+    # Only while it is pending: a task that finished first keeps its result.
     _mongo().update_record(
-        "tasks", {"taskId": task_id}, {"status": STATUS_FAILED, "result": ""}
+        "tasks",
+        {"taskId": task_id, "status": STATUS_PENDING},
+        {"status": STATUS_FAILED, "result": ""},
     )
     logger.info("Task %s revoked by %s", task_id, current_user)
     _audit(current_user, "task_cancel", {"taskId": task_id})

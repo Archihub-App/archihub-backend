@@ -22,7 +22,15 @@ import logging
 import sys
 
 from celery import Celery
-from celery.signals import celeryd_init, task_failure, task_success, worker_process_init
+from celery.signals import (
+    celeryd_init,
+    setup_logging,
+    task_failure,
+    task_postrun,
+    task_prerun,
+    task_success,
+    worker_process_init,
+)
 
 from archihub.core.settings import get_settings
 
@@ -86,6 +94,34 @@ celery_app.set_default()
 celery_app.autodiscover_tasks(["archihub.worker"], force=False)
 
 
+@setup_logging.connect
+def _setup_logging(loglevel=None, **_kwargs) -> None:
+    """Give workers and beat the application's log format, at Celery's level.
+
+    A receiver here is also what stops Celery from replacing the root handlers
+    with its own.
+    """
+    from archihub.core.logging import configure_logging
+
+    level = logging.getLevelName(loglevel) if isinstance(loglevel, int) else loglevel
+    configure_logging(level=level or "INFO", json_output=not settings.is_dev)
+
+
+@task_prerun.connect
+def _bind_task_id(task_id=None, **_kwargs) -> None:
+    """Tie every log line of a job to its task id."""
+    from archihub.core.logging import bind_task_id
+
+    bind_task_id(task_id)
+
+
+@task_postrun.connect
+def _release_task_id(**_kwargs) -> None:
+    from archihub.core.logging import bind_task_id
+
+    bind_task_id(None)
+
+
 @celeryd_init.connect
 def _init_worker(**_kwargs) -> None:
     """Prepare the worker's MAIN process, before it forks or consumes anything.
@@ -105,12 +141,9 @@ def _init_worker(**_kwargs) -> None:
     only if it finds one. A name the parent does not know is answered
     ``NotRegistered`` and the message is dropped - **before any child sees it**.
 
-    An earlier version of this hooked ``worker_process_init``, which fires per
-    forked child. The nine plugin tasks were then absent from the parent's
-    registry, so every plugin job would have been discarded on arrival while the
-    worker looked perfectly healthy - it would even have reported ``ready``. The
-    symptom is the startup banner: ``[tasks]`` listed six names instead of
-    fifteen.
+    ``worker_process_init`` fires per forked child, which is too late for that:
+    the worker would report ``ready`` and discard every plugin job. The startup
+    banner is where it shows - ``[tasks]`` lists only the core ones.
     """
     from archihub.core.logging import configure_logging
 
@@ -164,9 +197,7 @@ def _load_plugins() -> None:
 
     Building is what imports each plugin module and therefore what runs its
     ``@shared_task`` decorators. ``activate_settings`` then registers the hooks
-    that fire those tasks on resource and file events - worker-side only,
-    because registering them in the web process would dispatch the chains from
-    whichever process happened to serve the request.
+    that fire those tasks on resource and file events.
     """
     try:
         from archihub.plugins.framework.mounting import (
