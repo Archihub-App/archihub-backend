@@ -488,9 +488,16 @@ def blocks_for_page(record: dict, page, slug: str, block: str) -> dict | list:
         raise ViewerError(_("Record has not been processed with {slug}", slug=slug), 404)
 
     if kind == "image":
-        result = processing[slug].get("result")
-        if not isinstance(result, dict) or "blocks" not in result:
+        # An image is a single page, whatever position it holds in a gallery.
+        _path, result = stored_page(processing[slug], 0)
+        if "blocks" not in result:
             raise ViewerError(_("Record does not have blocks"), 400)
+        if block == "words":
+            return {
+                "page": 1,
+                "words": flat_words(result["blocks"]),
+                "labels": processing[slug].get("labels") or [],
+            }
         return result["blocks"]
 
     if kind != "document":
@@ -503,10 +510,7 @@ def blocks_for_page(record: dict, page, slug: str, block: str) -> dict | list:
     labels = processing[slug].get("labels") or []
 
     if block == "words":
-        words: list = []
-        for candidate in result.get("blocks") or []:
-            words.extend(candidate.get("words") or [])
-        return {"page": index + 1, "words": words, "labels": labels}
+        return {"page": index + 1, "words": flat_words(result.get("blocks")), "labels": labels}
 
     # `blocks`. Word-level geometry is dropped: it is by far the bulk of the
     # payload and the block view does not draw it.
@@ -515,6 +519,54 @@ def blocks_for_page(record: dict, page, slug: str, block: str) -> dict | list:
         for candidate in result.get("blocks") or []
     ]
     return {**{k: v for k, v in result.items() if k != "blocks"}, "blocks": blocks, "labels": labels}
+
+
+def flat_words(blocks) -> list:
+    """The words of a page, block after block.
+
+    A word is addressed by its position here: ``blocks.py`` counts them in this
+    same order.
+    """
+    words: list = []
+    for block in blocks or []:
+        words.extend(block.get("words") or [])
+    return words
+
+
+def page_position(pages: list, index: int) -> int | None:
+    """Where the page of 0-indexed number ``index`` is in a stored result.
+
+    Pages are stored in order, each naming its own number, and a run over a
+    single page may leave out the ones around it - so the number decides
+    wherever an entry carries one that does not match its position.
+    """
+    if index < len(pages):
+        entry = pages[index]
+        number = entry.get("page") if isinstance(entry, dict) else None
+        if not isinstance(number, int) or number in (index, index + 1):
+            return index
+    for position, entry in enumerate(pages):
+        if isinstance(entry, dict) and entry.get("page") == index + 1:
+            return position
+    return None
+
+
+def stored_page(entry: dict, index: int) -> tuple[str | None, dict]:
+    """``(path inside the processing entry, page)`` of an inline result.
+
+    A result is a list of pages, or for an image it may be the page itself.
+    The path is ``None``, and the page empty, when it is not there.
+    """
+    result = entry.get("result")
+    if isinstance(result, dict):
+        return ("result", result) if index == 0 else (None, {})
+    if not isinstance(result, list):
+        return None, {}
+    position = page_position(result, index)
+    if position is None:
+        return None, {}
+    page = result[position]
+    return f"result.{position}", page if isinstance(page, dict) else {}
 
 
 def _one_indexed(page) -> int:
@@ -541,9 +593,7 @@ def page_result(record: dict, slug: str, index: int) -> dict:
     else:
         result = entry.get("result") or []
 
-    if not isinstance(result, list) or index >= len(result):
-        return {}
-    return result[index] or {}
+    return stored_page({"result": result}, index)[1]
 
 
 def load_chunked_result(record_id, storage: dict) -> list:

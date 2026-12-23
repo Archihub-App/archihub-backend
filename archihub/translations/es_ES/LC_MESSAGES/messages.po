@@ -797,6 +797,9 @@ msgstr "El valor del intervalo debe ser un número entero positivo"
 msgid "Invalid area threshold"
 msgstr "Umbral de área inválido"
 
+msgid "Invalid bbox"
+msgstr "El recuadro no es válido"
+
 msgid "Invalid block index"
 msgstr "Índice de bloque inválido"
 
