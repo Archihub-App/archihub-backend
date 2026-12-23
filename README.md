@@ -36,7 +36,7 @@ Estas instrucciones son para trabajar sobre el código, no para desplegar.
 
 ### 1. Requisitos
 
-**Python 3.11 o 3.12** (`requires-python = ">=3.11,<3.13"` en `pyproject.toml`).
+**Python 3.11 o 3.12** (`requires-python = ">=3.11.5,<3.13"` en `pyproject.toml`).
 
 **Paquetes del sistema.** Varias dependencias son extensiones en C o envuelven binarios externos, así que hay que instalarlos antes que el entorno de Python. En Debian/Ubuntu:
 

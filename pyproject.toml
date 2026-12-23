@@ -3,7 +3,7 @@ name = "archihub-backend"
 version = "2.1.1"
 description = "ArchiHUB: a comprehensive tool for organizing and connecting information"
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11.5,<3.13"
 license = { file = "LICENSE" }
 authors = [{ name = "BITSOL", email = "contact@bit-sol.com.co" }]
 
@@ -17,20 +17,22 @@ authors = [{ name = "BITSOL", email = "contact@bit-sol.com.co" }]
 #
 # The lower bounds are not decoration: several are security floors, chosen so a
 # resolve cannot pick a version carrying a known advisory.
-# SECURITY FLOORS (pip-audit, 2026-08-19)
+# SECURITY FLOORS (pip-audit, 2026-12-23)
 # ---------------------------------------
 # Several floors above are set to the first release that carries a published
 # fix, so a fresh resolve on a new machine cannot pick a vulnerable version. A
 # range is only as good as its floor.
 #
-#   PyJWT              >=2.13.0    11 advisories   <- signs and verifies every token
+#   PyJWT              >=2.15.0    13 advisories   <- signs and verifies every token
 #   python-multipart   >=0.0.31     5 advisories   <- parses every upload
 #   starlette          >=1.3.1      7 advisories   <- the ASGI layer under fastapi
 #   cryptography       >=50.0.0     1 advisory     <- Fernet API tokens
 #   python-ldap        >=3.4.5      2 advisories   <- directory authentication
-#   pypdf              >=6.15.0     2 advisories   <- parses UNTRUSTED uploaded PDFs
+#   pypdf              >=7.2.0     21 advisories   <- parses UNTRUSTED uploaded PDFs
 #   pydantic-settings  >=2.14.2     1 advisory
-#   soupsieve          >=2.8.4      2 advisories   (transitive, via BeautifulSoup4)
+#   pillow             >=13.0.0    43 advisories   <- decodes UNTRUSTED uploaded images
+#   pymongo            >=4.18.3     4 advisories
+#   soupsieve          >=4.0.0      6 advisories   (transitive, via BeautifulSoup4)
 #
 #
 # `torch` reaches the image transitively through sentence-transformers and carries
@@ -62,7 +64,7 @@ dependencies = [
     "httpx>=0.27,<0.29",
 
     # --- Auth ---
-    "PyJWT>=2.13.0,<3.0",
+    "PyJWT>=2.15.0,<3.0",
     "cryptography>=50.0.0",
     "bcrypt>=4.2,<6.0",
     # LDAP: this is python-ldap, which `import ldap` resolves to. `ldap3` is a
@@ -72,7 +74,7 @@ dependencies = [
     "python-ldap>=3.4.5,<4.0",
 
     # --- Datastores / infra ---
-    "pymongo>=4.9,<5.0",
+    "pymongo>=4.18.3,<5.0",
     "redis>=5.0,<7.0",
     "python-redis-cache>=4.0,<5.0",
     "qdrant-client>=1.12,<2.0",
@@ -85,18 +87,18 @@ dependencies = [
     "pandas>=2.2,<3.0",
     "numpy>=1.26,<3.0",
     "openpyxl>=3.1,<4.0",
-    "pillow>=11.3.0",
+    "pillow>=13.0.0",
     "ffmpeg-python>=0.2,<0.3",
     "ffprobe3>=0.1,<0.2",
     "pyvips>=2.2,<3.0",
     "PyExifTool>=0.5,<0.6",
     "pdf2image>=1.17,<2.0",
-    "pypdf>=6.15.0,<7.0",
+    "pypdf>=7.2.0,<8.0",
     "python-magic>=0.4,<0.5",
     "python-docx>=1.1,<2.0",
     "python-dateutil>=2.9,<3.0",
     "BeautifulSoup4>=4.12,<5.0",
-    "soupsieve>=2.8.4",              # bs4's selector engine; floored for its own advisories
+    "soupsieve>=4.0.0",              # bs4's selector engine; floored for its own advisories
 
     # --- Geo ---
     "shapely>=2.0,<3.0",
