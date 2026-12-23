@@ -183,3 +183,179 @@ def test_the_report_has_spanish_headers_and_spreadsheet_row_numbers(monkeypatch)
         "Fila": 3, "Identificador": "x", "Error": "e",
     }
     assert massive._report_row({"index": "-", "id": "x"})["Fila"] == "-"
+
+
+# ---------------------------------------------------------------------------
+# Reading back what the inventory export wrote
+# ---------------------------------------------------------------------------
+
+
+def _round_trip(tmp_path, sheet: str, rows: list[dict]):
+    """``rows`` written by the exporter and read by the importer."""
+    import pandas as pd
+
+    from archihub.plugins.inventoryMaker import export
+
+    name = export.write_workbook(tmp_path, {sheet: rows})
+    with pd.ExcelFile(tmp_path / name) as workbook:
+        return massive._rows(workbook, sheet)
+
+
+@pytest.mark.parametrize("text", ["-3 °C", "=1+1", "'quoted'", "NA", "None", "null", "1950"])
+def test_a_text_comes_back_as_it_was_exported(tmp_path, text):
+    frame = _round_trip(tmp_path, "Recursos", [{"Título": "metadata.t"}, {"Título": text}])
+    assert [massive._cell(row, "metadata.t") for _, row in frame.iterrows()] == [text]
+
+
+def test_a_text_the_spreadsheet_cut_is_not_written_back(tmp_path):
+    frame = _round_trip(tmp_path, "Recursos", [{"T": "metadata.t"}, {"T": "a" * 40000}])
+    errors = []
+    fields = [{"destiny": "metadata.t", "type": "text"}]
+    for index, row in frame.iterrows():
+        update = massive._resource_update(row, fields, "fondo", True, errors, index)
+        assert "metadata" not in update
+    assert len(errors) == 1
+
+
+def test_a_column_named_twice_is_refused(tmp_path):
+    with pytest.raises(massive.ImportRefused):
+        _round_trip(tmp_path, "Recursos", [{"A": "metadata.t", "B": "metadata.t"}, {"A": "x"}])
+
+
+def test_two_fields_with_one_label_keep_their_own_values(tmp_path, monkeypatch):
+    from bson.objectid import ObjectId
+
+    import archihub.api.types.services as types_services
+    from archihub.plugins.inventoryMaker import export
+
+    monkeypatch.setattr(types_services, "get_by_slug", lambda slug: {"metadata": {"fields": [
+        {"label": "Fecha", "destiny": "metadata.a", "type": "text"},
+        {"label": "Fecha", "destiny": "metadata.b", "type": "text"},
+        {"label": "id", "destiny": "metadata.c", "type": "text"},
+        {"destiny": "metadata.d", "type": "text"},
+    ]}})
+    fields = export.metadata_fields(["fondo"])
+    resource = {"_id": ObjectId(PARENT_ID), "metadata": {"a": "1", "b": "2", "c": "3", "d": "4"}}
+    frame = _round_trip(
+        tmp_path, "Recursos",
+        [export.header_row(fields), export.resource_row(resource, fields, lambda ids: {})],
+    )
+    row = frame.iloc[0]
+    assert [str(massive._cell(row, f"metadata.{k}")) for k in "abcd"] == ["1", "2", "3", "4"]
+    assert massive._cell(row, "id") == PARENT_ID
+
+
+# ---------------------------------------------------------------------------
+# Vocabularies, content types and forms
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def vocabulary(monkeypatch):
+    """A stored list, and the update and create bodies it receives."""
+    import archihub.api.lists.services as lists_services
+
+    listing = {"name": "Lugares", "options": [
+        {"id": "o1", "term": "Bogotá, D.C."}, {"id": "o2", "term": "Cali"},
+        {"id": "o3", "term": "Cali"},
+    ]}
+    bodies = []
+    monkeypatch.setattr(lists_services, "get_by_id", lambda list_id: (listing, 200))
+    monkeypatch.setattr(
+        lists_services, "update_by_id", lambda i, body, user: (bodies.append(body), ({}, 200))[1]
+    )
+    monkeypatch.setattr(
+        lists_services, "create", lambda body, user: (bodies.append(body), ({}, 201))[1]
+    )
+    return bodies
+
+
+def _import(importer, row: dict, *extra):
+    import pandas as pd
+
+    applied, errors = [], []
+    importer(pd.DataFrame([row]), *extra, "u", applied, errors)
+    return errors
+
+
+def test_updating_a_list_keeps_the_options_resources_point_to(vocabulary):
+    _import(massive._import_lists, {"id": PARENT_ID, "options": "Cali, Bogotá, D.C., Cali, Tunja"})
+    assert vocabulary[0]["options"] == [
+        {"term": "Cali", "id": "o2"}, {"term": "Bogotá, D.C.", "id": "o1"},
+        {"term": "Cali", "id": "o3"}, {"term": "Tunja"},
+    ]
+
+
+def test_an_empty_options_cell_does_not_empty_the_list(vocabulary):
+    _import(massive._import_lists, {"id": PARENT_ID, "name": "Lugares", "options": None})
+    assert "options" not in vocabulary[0]
+
+
+def test_a_new_list_takes_every_term(vocabulary):
+    _import(massive._import_lists, {"name": "Colores", "options": "rojo, verde"})
+    assert vocabulary[0]["options"] == [{"term": "rojo"}, {"term": "verde"}]
+
+
+def test_a_term_with_a_comma_is_one_term(vocabulary):
+    field = {"list": "x"}
+    assert massive._resolve_options(field, "Bogotá, D.C.", [], 0) == ["o1"]
+    assert massive._resolve_options(field, "Bogotá, D.C., Cali", [], 0) == ["o1", "o3"]
+
+
+@pytest.fixture
+def content_type(monkeypatch):
+    import archihub.api.types.services as types_services
+
+    bodies = []
+    monkeypatch.setattr(types_services, "get_by_slug", lambda slug: {"slug": slug})
+    monkeypatch.setattr(
+        types_services, "update_by_slug",
+        lambda slug, body, user: (bodies.append(body), ({}, 200))[1],
+    )
+    return bodies
+
+
+def test_updating_a_type_writes_only_what_the_row_fills_in(content_type):
+    _import(massive._import_types, {"slug": "fondo", "name": "Fondo", "viewRoles": None})
+    assert content_type == [{"name": "Fondo"}]
+
+
+@pytest.mark.parametrize("cell", ["['admin'", "admin", "{'a': 1}"])
+def test_roles_that_cannot_be_read_do_not_open_the_type(content_type, cell):
+    errors = _import(massive._import_types, {"slug": "fondo", "viewRoles": cell})
+    assert content_type == [] and len(errors) == 1
+
+
+@pytest.mark.parametrize("cell", ["['admin', \"o'brien\"]", '["admin", "o\'brien"]'])
+def test_a_list_cell_is_read_as_json_or_as_exported(cell):
+    assert massive._json_list(cell) == ["admin", "o'brien"]
+
+
+def test_updating_a_form_keeps_its_name_and_skips_blank_field_rows(monkeypatch):
+    import pandas as pd
+
+    import archihub.api.forms.services as forms_services
+
+    bodies = []
+    monkeypatch.setattr(massive, "_mongo", lambda: _Mongo({"slug": "f"}))
+    monkeypatch.setattr(
+        forms_services, "update_by_slug",
+        lambda slug, body, user: (bodies.append(body), ({}, 200))[1],
+    )
+    fields = pd.DataFrame([{"label": "T", "destiny": "metadata.t", "type": "text"}, {"label": None}])
+    _import(massive._import_forms, {"slug": "f", "name": None}, fields)
+    assert "name" not in bodies[0] and len(bodies[0]["fields"]) == 1
+
+
+def test_a_refusal_of_the_service_is_explained_in_the_report():
+    from archihub.core.errors import ValidationError
+
+    assert massive._reason(ValidationError("the form needs a title")) == "the form needs a title"
+
+
+def test_whoever_may_import_may_download_the_report():
+    """The task itself only answers to its owner, or to an administrator."""
+    import inspect
+
+    source = inspect.getsource(massive.MassiveUpdater.add_routes)
+    assert source.count('require_roles("admin", "processing", "editor")') == 2

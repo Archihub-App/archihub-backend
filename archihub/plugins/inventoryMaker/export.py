@@ -67,7 +67,7 @@ def write_workbook(directory: Path, sheets: dict[str, list[dict]], *, name: str 
     scratch = directory / f"{filename}.partial"
 
     try:
-        with pd.ExcelWriter(scratch) as writer:
+        with pd.ExcelWriter(scratch, engine="openpyxl") as writer:
             for sheet_name, rows in sheets.items():
                 safe = [
                     {key: neutralise_formula(value) for key, value in row.items()} for row in rows
@@ -90,7 +90,9 @@ def metadata_fields(post_types: list[str]) -> list[dict]:
     """The union of the declared metadata fields across several content types.
 
     De-duplicated by ``destiny``, and ``file`` fields dropped — an inventory
-    describes the catalogue, not the attachments.
+    describes the catalogue, not the attachments. Each one's ``label`` is the
+    column it is written to, so no two are the same: two fields sharing a column
+    would read back as the value of only one of them.
     """
     from archihub.api.types import services as types_services
 
@@ -104,7 +106,18 @@ def metadata_fields(post_types: list[str]) -> list[dict]:
             destiny = field.get("destiny")
             if destiny and destiny not in seen and field.get("type") != "file":
                 seen[destiny] = field
-    return list(seen.values())
+
+    taken = {"id", "ident", "Tipo de contenido"}
+    fields = []
+    for destiny, field in seen.items():
+        label = str(field.get("label") or destiny)
+        columns = {label, f"{label}_id", f"{label}_ids"}
+        if columns & taken:
+            label = f"{label} ({destiny})"
+            columns = {label, f"{label}_id", f"{label}_ids"}
+        taken |= columns
+        fields.append({**field, "label": label})
+    return fields
 
 
 def header_row(fields: list[dict]) -> dict:
@@ -147,7 +160,9 @@ def resource_row(resource: dict, fields: list[dict], option_terms) -> dict:
                 terms = option_terms(ids)
                 row[label] = ", ".join(terms[i] for i in ids if i in terms)
         elif kind == "simple-date":
-            row[label] = value.strftime("%Y-%m-%d") if hasattr(value, "strftime") else ""
+            row[label] = (
+                value.strftime("%Y-%m-%d") if hasattr(value, "strftime") else clean_cell(value)
+            )
         elif kind == "number":
             row[label] = value
 

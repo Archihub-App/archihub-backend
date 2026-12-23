@@ -153,7 +153,7 @@ class MassiveUpdater(ArchiPlugin):
         @self.router.get("/filedownload/{task_id}")
         def file_download(
             task_id: str,
-            current_user: CurrentUser = Depends(require_roles("admin", "processing")),
+            current_user: CurrentUser = Depends(require_roles("admin", "processing", "editor")),
         ):
             """Download an import's report."""
             from archihub.api.users.services import has_role
@@ -193,7 +193,9 @@ def _report_row(row: dict) -> dict:
 
 def _reason(exc: Exception) -> str:
     """What the report says about a failure. An unexpected one only goes to the log."""
-    if isinstance(exc, ImportRefused):
+    from archihub.core.errors import BusinessError
+
+    if isinstance(exc, (ImportRefused, BusinessError)):
         return str(exc)[:300]
     logger.error("A spreadsheet row could not be imported", exc_info=exc)
     return _("The row could not be processed")
@@ -277,16 +279,28 @@ def _rows(workbook, sheet: str, *, header_row: bool = True):
     """
     import pandas as pd
 
-    frame = pd.read_excel(workbook, sheet_name=sheet)
+    # Only an empty cell is blank: "NA" or "None" is a text somebody wrote.
+    frame = pd.read_excel(workbook, sheet_name=sheet, keep_default_na=False, na_values=[""])
     if header_row and len(frame) > 0:
         frame.columns = frame.iloc[0]
         frame = frame[1:]
+        named = [column for column in frame.columns if isinstance(column, str)]
+        for column in named:
+            if named.count(column) > 1:
+                raise ImportRefused(_("The column {name} appears more than once", name=column))
     return frame
+
+
+#: The longest text a spreadsheet cell holds. The exporter cuts a longer one, so
+#: a cell this long is read as part of a text, never as the whole of it.
+MAX_CELL_LENGTH = 32767
 
 
 def _cell(row, column: str):
     """A cell's value, or ``None`` for anything blank."""
     import pandas as pd
+
+    from archihub.plugins.inventoryMaker.export import neutralise_formula
 
     if column not in row:
         return None
@@ -296,6 +310,14 @@ def _cell(row, column: str):
             return None
     except (TypeError, ValueError):
         pass
+    if isinstance(value, str):
+        if len(value) >= MAX_CELL_LENGTH:
+            raise ImportRefused(
+                _("The text in {name} reaches the spreadsheet limit and may be cut", name=column)
+            )
+        if value.startswith("'") and neutralise_formula(value[1:]) == value:
+            # The mark the exporter puts on a text that looks like a formula.
+            return value[1:]
     return value
 
 
@@ -423,14 +445,14 @@ def _resource_update(row, fields: list[dict], post_type: str, overwrite: bool, e
         if not destiny or destiny not in row:
             continue
 
-        value = _cell(row, destiny)
-        if value is None:
-            if overwrite:
-                set_value_by_path(update, destiny, None)
-            continue
-
         kind = field.get("type")
         try:
+            value = _cell(row, destiny)
+            if value is None:
+                if overwrite:
+                    set_value_by_path(update, destiny, None)
+                continue
+
             if kind in ("text", "text-area"):
                 set_value_by_path(update, destiny, str(value))
             elif kind == "number":
@@ -497,10 +519,7 @@ def _resolve_options(field: dict, value, errors: list, index) -> list | None:
     by_term = {str(o.get("term")): str(o.get("id")) for o in options if o.get("term")}
 
     resolved = []
-    for raw in str(value).split(","):
-        term = raw.strip()
-        if not term:
-            continue
+    for term in _split_terms(str(value), by_term):
         if re.fullmatch(r"[0-9a-fA-F]{24}", term) and term in by_id:
             resolved.append(by_id[term])
         elif term in by_term:
@@ -511,6 +530,26 @@ def _resolve_options(field: dict, value, errors: list, index) -> list | None:
             )
 
     return resolved or None
+
+
+def _split_terms(text: str, known) -> list[str]:
+    """The terms in a comma-separated cell.
+
+    A term may contain commas itself, so at each point the longest run that is
+    one of the ``known`` terms is taken whole.
+    """
+    pieces = text.split(",")
+    terms = []
+    start = 0
+    while start < len(pieces):
+        end = len(pieces)
+        while end > start + 1 and ",".join(pieces[start:end]).strip() not in known:
+            end -= 1
+        term = ",".join(pieces[start:end]).strip()
+        if term:
+            terms.append(term)
+        start = end
+    return terms
 
 
 def _geocode(text: str) -> list[float] | None:
@@ -588,9 +627,12 @@ def _resolve_parent(row, user: str):
 
 
 def _import_types(frame, user: str, applied: list, errors: list) -> None:
-    """Create or update content types."""
-    import json
+    """Create or update content types.
 
+    An update writes the columns the row fills in and leaves the rest of the
+    type as it is: an empty cell is not a request to clear a name, or to open to
+    everybody a type that only some roles may see.
+    """
     from archihub.api.types import services as types_services
     from archihub.api.users.services import has_permission
 
@@ -618,7 +660,9 @@ def _import_types(frame, user: str, applied: list, errors: list) -> None:
                 continue
             if existing:
                 payload, status = types_services.update_by_slug(
-                    str(slug), {k: v for k, v in body.items() if k != "slug"}, user
+                    str(slug),
+                    {k: v for k, v in body.items() if k != "slug" and _cell(row, k) is not None},
+                    user,
                 )
                 expected = 200
             else:
@@ -640,7 +684,12 @@ def _import_forms(frame, fields_frame, user: str, applied: list, errors: list) -
     """
     from archihub.api.forms import services as forms_services
 
-    fields = [_form_field(row) for _, row in fields_frame.iterrows()]
+    # `_index`, not `_`, which is the translator in this module.
+    fields = [
+        _form_field(row)
+        for _index, row in fields_frame.iterrows()
+        if any(_cell(row, column) is not None for column in ("definition", "label", "destiny"))
+    ]
 
     for index, row in frame.iterrows():
         slug = _cell(row, "slug")
@@ -655,7 +704,8 @@ def _import_forms(frame, fields_frame, user: str, applied: list, errors: list) -
             # A metadata standard is looked up in `forms`, not `post_types`.
             existing = _mongo().get_record("forms", {"slug": str(slug)}) if slug else None
             if existing:
-                payload, status = forms_services.update_by_slug(str(slug), body, user)
+                kept = {k: v for k, v in body.items() if v is not None}
+                payload, status = forms_services.update_by_slug(str(slug), kept, user)
                 expected = 200
             else:
                 payload, status = forms_services.create(body, user)
@@ -696,22 +746,39 @@ def _form_field(row) -> dict:
 
 
 def _import_lists(frame, user: str, applied: list, errors: list) -> None:
-    """Create or update controlled vocabularies."""
+    """Create or update controlled vocabularies.
+
+    A term the list already has keeps its option: resources refer to options by
+    id, so a new one with the same text would leave them pointing at nothing.
+    """
     from archihub.api.lists import services as lists_services
 
     for index, row in frame.iterrows():
         identifier = _cell(row, "id")
         try:
-            raw_options = _cell(row, "options") or ""
-            body = {
-                "name": _cell(row, "name"),
-                "description": _cell(row, "description"),
-                "options": [
-                    {"term": term.strip()} for term in str(raw_options).split(",") if term.strip()
-                ],
-            }
+            raw_options = _cell(row, "options")
+            body = {"name": _cell(row, "name"), "description": _cell(row, "description")}
+            updating = bool(identifier) and _object_id(identifier, quiet=True) is not None
 
-            if identifier and _object_id(identifier, quiet=True) is not None:
+            by_term: dict[str, list[str]] = {}
+            if updating:
+                listing, status = lists_services.get_by_id(str(identifier))
+                if status != 200:
+                    raise ImportRefused(_("The list {id} does not exist", id=identifier))
+                for option in listing.get("options") or []:
+                    if option.get("id"):
+                        by_term.setdefault(str(option.get("term")), []).append(str(option["id"]))
+
+            if raw_options is not None or not updating:
+                body["options"] = []
+                for term in _split_terms(str(raw_options or ""), by_term):
+                    held = by_term.get(term)
+                    option = {"term": term}
+                    if held:
+                        option["id"] = held.pop(0)
+                    body["options"].append(option)
+
+            if updating:
                 payload, status = lists_services.update_by_id(str(identifier), body, user)
                 expected = 200
             else:
@@ -727,17 +794,26 @@ def _import_lists(frame, user: str, applied: list, errors: list) -> None:
 
 
 def _json_list(value: Any) -> list:
-    """A cell holding a Python-repr list, as written by the exporter."""
+    """A cell holding a list, as JSON or as the exporter writes it.
+
+    A cell that is not one is refused: read as an empty list it would lift the
+    restriction it was meant to state.
+    """
+    import ast
     import json
 
     if isinstance(value, list):
         return value
     if not value:
         return []
-    try:
-        return json.loads(str(value).replace("'", '"'))
-    except ValueError:
-        return []
+    for parse in (json.loads, ast.literal_eval):
+        try:
+            parsed = parse(str(value))
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            continue
+        if isinstance(parsed, list):
+            return parsed
+    raise ImportRefused(_("{value} is not a list", value=str(value)[:80]))
 
 
 def _object_id(value, *, quiet: bool = False):

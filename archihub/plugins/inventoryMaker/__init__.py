@@ -222,6 +222,7 @@ def _may_export(body: dict, user: str) -> tuple[dict, int] | None:
 def _public_inventory(body: dict):
     """Generate (or reuse) a public view's inventory and serve it."""
     import hashlib
+    import json
 
     from archihub.core import files as filestore
     from archihub.core.responses import file_response
@@ -276,7 +277,7 @@ def _public_inventory(body: dict):
         base, username=None, is_admin=False, is_publisher=False, status="published"
     )
 
-    rows, records = _resource_rows(filters, None)
+    rows, _files = _resource_rows(filters, None)
     if not rows:
         return json_response({"msg": _("No resources matched the filters")}, 404)
 
@@ -289,8 +290,8 @@ def _public_inventory(body: dict):
     digest.update(view_slug.encode())
     for post_type in sorted(post_types):
         digest.update(post_type.encode())
-    for row in rows[1:]:
-        digest.update(str(row.get("id", "")).encode())
+    for row in rows:
+        digest.update(json.dumps(row, default=str, sort_keys=True).encode())
     name = f"public_{digest.hexdigest()[:32]}"
 
     target = directory / f"{name}.xlsx"
@@ -304,9 +305,12 @@ def _resource_rows(filters: dict, user: str | None) -> tuple[list[dict], list[di
     """Resource rows for a filter, plus the file rows for the same resources.
 
     ``user`` is who the export is for; ``None`` is a public export. A field the
-    form restricts to rights the caller does not hold is not a column.
+    form restricts to rights the caller does not hold is not a column, and a
+    file they may not open is not a row. A public export has no file rows.
     """
+    from archihub.api.records.access import RULE_FIELDS, visible_records
     from archihub.api.resources.access import may_read_field
+    from archihub.api.users.services import has_role
 
     resources = list(_mongo().get_all_records("resources", filters, limit=MAX_EXPORT_ROWS))
     if not resources:
@@ -327,13 +331,19 @@ def _resource_rows(filters: dict, user: str | None) -> tuple[list[dict], list[di
         rows.append(export.resource_row(resource, fields, terms))
         resource_ids.append(str(resource["_id"]))
 
+    if user is None:
+        return rows, []
+
     records = list(
         _mongo().get_all_records(
             "records",
             {"parent.id": {"$in": resource_ids}},
-            fields={"_id": 1, "name": 1, "displayName": 1, "mime": 1, "size": 1},
+            fields={
+                **RULE_FIELDS, "_id": 1, "name": 1, "displayName": 1, "mime": 1, "size": 1,
+            },
         )
     )
+    records = visible_records(user, records, has_role(user, "admin"))
     return rows, [export.record_row(record) for record in records]
 
 
@@ -372,7 +382,8 @@ def lists_task(body: dict, user: str) -> str:
                 "id": str(entry["_id"]),
                 "name": entry.get("name"),
                 "description": entry.get("description"),
-                "options": ", ".join(sorted(v for v in resolved.values() if v)),
+                # In the list's own order, which is the one a re-import writes.
+                "options": ", ".join(resolved[o] for o in option_ids if resolved.get(o)),
             }
         )
 
@@ -454,6 +465,7 @@ def _selection_filters(body: dict, user: str) -> dict:
     effective access rights the caller holds, and whose drafts they may see.
     """
     from archihub.api.resources import access
+    from archihub.api.resources.services import can_view_type
     from archihub.api.users.services import has_role
 
     post_types = body.get("post_type") or []
@@ -463,12 +475,13 @@ def _selection_filters(body: dict, user: str) -> dict:
     parent_id = parent.get("id") if isinstance(parent, dict) else parent
 
     if parent_id:
-        base = {
-            "$or": [
-                {"parents.id": str(parent_id), "post_type": {"$in": post_types}},
-                {"_id": object_ids([parent_id], "parent")[0]},
-            ]
-        }
+        base["parents.id"] = str(parent_id)
+        object_id = object_ids([parent_id], "parent")[0]
+        found = _mongo().get_record("resources", {"_id": object_id}, fields={"post_type": 1})
+        # The branch's own resource goes in whatever its type, so its type is
+        # one the caller has to be able to see as well.
+        if found and can_view_type(user, found.get("post_type")):
+            base = {"$or": [base, {"_id": object_id}]}
 
     status = "draft" if body.get("status", "published") == "draft" else "published"
     filters, error = access.build_listing_filters(

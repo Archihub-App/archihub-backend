@@ -107,3 +107,82 @@ def test_a_malformed_selection_is_refused_not_a_500(monkeypatch, body):
     refusal = inventoryMaker._may_export(body, "alice")
 
     assert refusal is not None and refusal[1] in (400, 404)
+
+
+def test_the_files_sheet_leaves_out_what_the_user_may_not_open(monkeypatch):
+    _stub_roles(monkeypatch, set())
+    resource = {"_id": ObjectId(PARENT_ID), "post_type": "fondo"}
+    parent = [{"id": PARENT_ID}]
+    records = [
+        {"_id": "r1", "name": "open.pdf", "parent": parent},
+        {"_id": "r2", "name": "reserved.pdf", "parent": parent, "accessRights": "reserved"},
+    ]
+    fake = FakeMongo(resources=[resource], records=records)
+    monkeypatch.setattr(inventoryMaker, "_mongo", lambda: fake)
+    monkeypatch.setattr("archihub.api.records.access._mongo", lambda: fake)
+    monkeypatch.setattr("archihub.api.records.access.user_access_rights", lambda user: [])
+    monkeypatch.setattr(export, "metadata_fields", lambda post_types: [])
+
+    _rows, files = inventoryMaker._resource_rows({}, "alice")
+    assert [row["name"] for row in files] == ["open.pdf"]
+
+    _rows, files = inventoryMaker._resource_rows({}, None)
+    assert files == []
+
+
+@pytest.mark.parametrize("may_see_type", [True, False])
+def test_the_branch_itself_goes_in_only_if_its_type_is_visible(monkeypatch, may_see_type):
+    _stub_roles(monkeypatch, {"admin"})
+    monkeypatch.setattr(inventoryMaker, "_mongo", lambda: FakeMongo(
+        resources=[{"_id": ObjectId(PARENT_ID), "post_type": "reservado"}]
+    ))
+    monkeypatch.setattr(
+        "archihub.api.resources.services.can_view_type", lambda user, slug: may_see_type
+    )
+    filters = inventoryMaker._selection_filters(
+        {"post_type": ["serie"], "parent": PARENT_ID}, "alice"
+    )
+    branch = {"post_type": {"$in": ["serie"]}, "parents.id": PARENT_ID}
+    if may_see_type:
+        assert filters["$or"] == [branch, {"_id": ObjectId(PARENT_ID)}]
+    else:
+        assert "$or" not in filters and branch.items() <= filters.items()
+
+
+def test_an_edited_catalogue_is_not_served_from_the_previous_workbook(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    rows = [{"id": "id", "T": "metadata.t"}, {"id": PARENT_ID, "T": "one"}]
+    view = {"slug": "v", "visible": ["fondo"]}
+    monkeypatch.setattr(
+        inventoryMaker, "_mongo", lambda: SimpleNamespace(get_record=lambda *a, **k: view)
+    )
+    monkeypatch.setattr("archihub.api.resources.services.can_view_type", lambda *a: True)
+    monkeypatch.setattr(
+        "archihub.api.resources.access.build_listing_filters", lambda *a, **k: ({}, None)
+    )
+    monkeypatch.setattr(inventoryMaker, "_resource_rows", lambda *a: (rows, []))
+    monkeypatch.setattr(
+        "archihub.core.settings.get_settings", lambda: SimpleNamespace(web_files_path=tmp_path)
+    )
+
+    def served():
+        return inventoryMaker._public_inventory({"view": "v", "post_type": "*"}).path
+
+    first = served()
+    assert served() == first
+    rows[1]["T"] = "two"
+    assert served() != first
+
+
+def test_a_list_is_exported_in_its_own_order(monkeypatch, tmp_path):
+    entry = {"_id": ObjectId(PARENT_ID), "name": "L", "options": ["b", "a"]}
+    written = {}
+    monkeypatch.setattr(inventoryMaker, "_mongo", lambda: FakeMongo(records=[entry]))
+    monkeypatch.setattr(export, "option_term_lookup", lambda: lambda ids: {"a": "Alfa", "b": "Zeta"})
+    monkeypatch.setattr(export, "user_export_directory", lambda user: tmp_path)
+    monkeypatch.setattr(
+        export, "write_workbook", lambda directory, sheets: written.update(sheets) or "x.xlsx"
+    )
+    inventoryMaker.lists_task({"parent": PARENT_ID}, "alice")
+    assert written["Listado"][1]["options"] == "Zeta, Alfa"
