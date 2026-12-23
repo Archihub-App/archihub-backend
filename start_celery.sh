@@ -22,6 +22,18 @@ stop_child() {
   fi
 }
 
+# `wait` returns as soon as a trapped signal arrives. On a restart that is what
+# is wanted: the worker being replaced finishes its current job while the new
+# one already takes others. On a stop, every worker still finishing is waited
+# for: a container whose first process exits kills the job in progress.
+wait_for_child() {
+  wait "$child_pid"
+  exit_code=$?
+  while [[ "$stop_requested" -eq 1 && -n "$(jobs -pr)" ]]; do
+    wait
+  done
+}
+
 trap restart_child HUP
 trap stop_child TERM INT
 
@@ -47,13 +59,18 @@ wait_for_elasticsearch() {
 
   echo "Waiting up to ${ELASTIC_WAIT_SECONDS}s for Elasticsearch to be healthy..."
   local waited=0
-  until curl -s -f "${auth[@]}" "${cert[@]}" "$url" >/dev/null; do
+  until curl -s -f --max-time 10 "${auth[@]}" "${cert[@]}" "$url" >/dev/null; do
     if [ "$waited" -ge "$ELASTIC_WAIT_SECONDS" ]; then
       >&2 echo "Elasticsearch is still unavailable; starting without it"
       return
     fi
     >&2 echo "Elasticsearch is unavailable - sleeping"
-    sleep 5
+    # In the background, so a signal is attended to at once.
+    sleep 5 &
+    wait $!
+    if [[ "$stop_requested" -eq 1 ]]; then
+      exit 143
+    fi
     waited=$((waited + 5))
   done
 }
@@ -81,16 +98,20 @@ build_celery_command() {
   fi
 }
 
+# A restart asked for before anything was running has nothing to restart.
+restart_requested=0
+
 while true; do
   command="$(build_celery_command)"
   echo "Starting Celery with mode ${CELERY_RUN_MODE}, app ${CELERY_APP}"
-  eval "$command" &
+  # `exec`, so that $! is Celery itself and the signals above reach it rather
+  # than a shell in between.
+  eval "exec $command" &
   child_pid=$!
-  wait "$child_pid"
-  exit_code=$?
+  wait_for_child
   child_pid=""
 
-  if [[ "$restart_requested" -eq 1 ]]; then
+  if [[ "$restart_requested" -eq 1 && "$stop_requested" -eq 0 ]]; then
     echo "Restart request received, starting Celery again"
     restart_requested=0
     continue
