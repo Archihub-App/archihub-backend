@@ -2638,3 +2638,12 @@ msgstr "Estado"
 
 msgid "The article is being changed by someone else, please try again"
 msgstr "Otra persona está cambiando el artículo, inténtalo de nuevo"
+
+msgid "The metadata must be an object"
+msgstr "Los metadatos deben ser un objeto"
+
+msgid "The last administrator must keep the admin role"
+msgstr "El último administrador debe conservar el rol de administrador"
+
+msgid "The duration must be between 1 and {limit} days"
+msgstr "La duración debe estar entre 1 y {limit} días"

@@ -90,3 +90,9 @@ msgstr "Schedule system tasks here to run periodically. Choose the task, how oft
 
 msgid "Tareas a programar"
 msgstr "Tasks to schedule"
+
+msgid "The last administrator must keep the admin role"
+msgstr "The last administrator must keep the admin role"
+
+msgid "The duration must be between 1 and {limit} days"
+msgstr "The duration must be between 1 and {limit} days"
