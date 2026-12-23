@@ -2659,3 +2659,12 @@ msgstr "El proveedor rechazó este contenido"
 
 msgid "{field} is not valid"
 msgstr "{field} no es válido"
+
+msgid "The column {name} appears more than once"
+msgstr "La columna {name} aparece más de una vez"
+
+msgid "The text in {name} reaches the spreadsheet limit and may be cut"
+msgstr "El texto de {name} alcanza el límite de la hoja de cálculo y puede estar cortado"
+
+msgid "{value} is not a list"
+msgstr "{value} no es una lista"

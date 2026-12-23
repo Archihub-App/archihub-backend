@@ -105,3 +105,12 @@ msgstr "The provider refused this content"
 
 msgid "{field} is not valid"
 msgstr "{field} is not valid"
+
+msgid "The column {name} appears more than once"
+msgstr "The column {name} appears more than once"
+
+msgid "The text in {name} reaches the spreadsheet limit and may be cut"
+msgstr "The text in {name} reaches the spreadsheet limit and may be cut"
+
+msgid "{value} is not a list"
+msgstr "{value} is not a list"
