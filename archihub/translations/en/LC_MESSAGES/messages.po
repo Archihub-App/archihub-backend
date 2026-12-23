@@ -99,3 +99,9 @@ msgstr "The duration must be between 1 and {limit} days"
 
 msgid "Invalid schedule for {task}"
 msgstr "Invalid schedule for {task}"
+
+msgid "The provider refused this content"
+msgstr "The provider refused this content"
+
+msgid "{field} is not valid"
+msgstr "{field} is not valid"

@@ -2653,3 +2653,9 @@ msgstr "El filtro no es válido"
 
 msgid "Invalid schedule for {task}"
 msgstr "Programación no válida para {task}"
+
+msgid "The provider refused this content"
+msgstr "El proveedor rechazó este contenido"
+
+msgid "{field} is not valid"
+msgstr "{field} no es válido"
