@@ -30,6 +30,8 @@ def no_restricted_folders(monkeypatch):
 @pytest.fixture
 def mongo(monkeypatch):
     fake = FakeMongo(rights=["public", "internal"])
+    # Whatever else is read on the way comes from here too, never from a server.
+    monkeypatch.setattr("archihub.infra.mongo.get_mongo", lambda *a, **k: fake)
     monkeypatch.setattr(access, "_mongo", lambda: fake)
     return fake
 

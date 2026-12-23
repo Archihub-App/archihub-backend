@@ -540,6 +540,8 @@ def page_position(pages: list, index: int) -> int | None:
     single page may leave out the ones around it - so the number decides
     wherever an entry carries one that does not match its position.
     """
+    if index < 0:
+        return None
     if index < len(pages):
         entry = pages[index]
         number = entry.get("page") if isinstance(entry, dict) else None

@@ -256,7 +256,7 @@ def build_fields(resource: dict, user: str | None, *, public: bool = False) -> l
             continue
 
         if field.get("type") in RENDERED_KINDS:
-            entry = _render(field, resource)
+            entry = _render(field, resource, user, public=public)
             if entry is not None:
                 rendered.append(entry)
         else:
@@ -303,7 +303,9 @@ RENDERED_KINDS = frozenset(
 )
 
 
-def _render(field: dict, resource: dict) -> dict | None:
+def _render(
+    field: dict, resource: dict, user: str | None, *, public: bool = False
+) -> dict | None:
     """One field, or ``None`` when it has no value worth showing."""
     kind = field.get("type")
     label = field.get("label")
@@ -352,7 +354,7 @@ def _render(field: dict, resource: dict) -> dict | None:
         return {"label": label, "value": [_author_name(v) for v in value], "type": "author"}
 
     if kind == "relation":
-        return {"label": label, "value": _relations(value), "type": "relation"}
+        return {"label": label, "value": _relations(value, user, public=public), "type": "relation"}
 
     if kind == "repeater":
         return {"label": label, "value": _repeater(field, value), "type": "repeater"}
@@ -380,15 +382,27 @@ def _author_name(value) -> str:
     return value
 
 
-def _relations(value) -> list[dict]:
-    """Related resources, named, in one query rather than one per relation."""
+def _relations(value, user: str | None, *, public: bool = False) -> list[dict]:
+    """Related resources, named, in one query rather than one per relation.
+
+    Only those the caller may be told about, by the rule of the navigation
+    tree: a relation does not name a resource its reader could not find.
+    """
+    from archihub.api.resources.access import navigation_clause, public_filter
+    from archihub.api.users.services import has_role
+
     entries = [v for v in value if isinstance(v, dict) and v.get("id")]
     if not entries:
         return []
 
     object_ids = [oid for oid in (_object_id(e["id"]) for e in entries) if oid is not None]
+    filters: dict = {"_id": {"$in": object_ids}}
+    if public or user is None:
+        filters.update(public_filter())
+    elif clause := navigation_clause(user, has_role(user, "admin")):
+        filters["$and"] = [clause]
     rows = _mongo().get_all_records(
-        COLLECTION, {"_id": {"$in": object_ids}}, fields={"metadata.firstLevel.title": 1}
+        COLLECTION, filters, fields={"metadata.firstLevel.title": 1}
     )
     titles = {str(row["_id"]): _title_of(row) for row in rows}
     icons = _icons_for({e.get("post_type") for e in entries if e.get("post_type")})

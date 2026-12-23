@@ -192,30 +192,15 @@ def get_all() -> tuple[list, int]:
     ), 200
 
 
-def _public_resources() -> dict:
-    """The rule of ``resources.access.is_public`` stated as a query.
-
-    Published, no access right of its own or inherited, and a content type that
-    declares no ``viewRoles``. What caches a count of it depends on
-    ``resources`` and ``post_types``, the collections it reads.
-    """
-    from archihub.api.resources.access import access_rights_clause
-
-    reserved = _mongo().distinct("post_types", "slug", {"viewRoles.0": {"$exists": True}})
-    return {
-        "status": "published",
-        "post_type": {"$nin": sorted(reserved)},
-        "$and": [access_rights_clause(None)],
-    }
-
-
 @cached("resources", "post_types")
 def _count_resources(parent: str, visible: tuple[str, ...]) -> int:
     """Count the public resources of a normalised ``(parent, visible)`` scope.
 
     Cached, so repeated ``GET /views`` calls do not re-count.
     """
-    filters = _public_resources()
+    from archihub.api.resources.access import public_filter
+
+    filters = public_filter()
     if visible:
         reserved = filters["post_type"]["$nin"]
         filters["post_type"] = {"$in": [slug for slug in visible if slug not in reserved]}
@@ -323,6 +308,8 @@ def _file_counts(parent: str, types: tuple[str, ...]) -> dict:
     the rule of ``records.access.is_public``: it restricts nothing itself, and
     no resource it is filed under is closed to an anonymous visitor.
     """
+    from archihub.api.resources.access import public_filter
+
     mongo = _mongo()
 
     if parent:
@@ -332,7 +319,7 @@ def _file_counts(parent: str, types: tuple[str, ...]) -> dict:
 
     closed = mongo.get_all_records(
         RESOURCES_COLLECTION,
-        {"filesObj.0": {"$exists": True}, "$nor": [_public_resources()]},
+        {"filesObj.0": {"$exists": True}, "$nor": [public_filter()]},
         fields={"_id": 1},
     )
     base["parent.id"] = {"$nin": [str(resource["_id"]) for resource in closed]}

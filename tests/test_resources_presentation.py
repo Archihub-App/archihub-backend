@@ -8,6 +8,8 @@ equivalent in one is not necessarily equivalent in the other.
 
 from __future__ import annotations
 
+import pytest
+
 # ---------------------------------------------------------------------------
 # Dates in the raw metadata block
 # ---------------------------------------------------------------------------
@@ -122,7 +124,7 @@ def test_a_number_of_zero_is_rendered():
     field = {"type": "number", "label": "Folios", "destiny": "metadata.firstLevel.count"}
     resource = {"metadata": {"firstLevel": {"count": 0}}}
 
-    assert presentation._render(field, resource) == {"label": "Folios", "value": 0, "type": "number"}
+    assert presentation._render(field, resource, "alice") == {"label": "Folios", "value": 0, "type": "number"}
 
 
 def test_an_absent_or_blank_value_is_not_rendered():
@@ -131,8 +133,8 @@ def test_an_absent_or_blank_value_is_not_rendered():
     field = {"type": "text", "label": "Notas", "destiny": "metadata.firstLevel.notes"}
     for value in (None, "", [], {}):
         resource = {"metadata": {"firstLevel": {"notes": value}}}
-        assert presentation._render(field, resource) is None
-    assert presentation._render(field, {"metadata": {"firstLevel": {}}}) is None
+        assert presentation._render(field, resource, "alice") is None
+    assert presentation._render(field, {"metadata": {"firstLevel": {}}}, "alice") is None
 
 
 # ---------------------------------------------------------------------------
@@ -180,3 +182,50 @@ def test_the_public_metadata_leaves_out_every_restricted_field(monkeypatch):
 def test_the_raw_metadata_is_whole_for_whoever_may_read_it(monkeypatch):
     assert _describe_restricted(monkeypatch, held=["reserved"])["metadata"]["firstLevel"]["informant"]
     assert _describe_restricted(monkeypatch, roles=["admin"])["metadata"]["firstLevel"]["informant"]
+
+
+# ---------------------------------------------------------------------------
+# Relations
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "user,public,expected",
+    [
+        ("alice", False, {"$and": [{"rights of": "alice"}]}),
+        ("root", False, {}),
+        (None, True, {"status": "published", "post_type": {"$nin": ["reserved"]},
+                      "$and": [{"rights of": None}]}),
+    ],
+)
+def test_a_relation_names_only_what_its_reader_may_find(monkeypatch, user, public, expected):
+    from bson.objectid import ObjectId
+
+    from archihub.api.resources import access, presentation
+
+    shown, hidden = "6a70b833497d4440325c94b1", "6a70b833497d4440325c94b2"
+    asked = []
+
+    class Mongo:
+        def get_all_records(self, collection, filters=None, fields=None, **kwargs):
+            if collection != "resources":
+                return []
+            asked.append(filters)
+            return [{"_id": ObjectId(shown), "metadata": {"firstLevel": {"title": "T"}}}]
+
+        def distinct(self, collection, field, filters=None):
+            return ["reserved"]
+
+    monkeypatch.setattr(presentation, "_mongo", lambda: Mongo())
+    monkeypatch.setattr(access, "_mongo", lambda: Mongo())
+    monkeypatch.setattr(access, "metadata_open_to_all", lambda: False)
+    monkeypatch.setattr(access, "access_rights_clause", lambda user: {"rights of": user})
+    monkeypatch.setattr("archihub.api.users.services.has_role", lambda u, r: u == "root")
+
+    related = presentation._relations([{"id": shown}, {"id": hidden}], user, public=public)
+
+    assert [entry["id"] for entry in related] == [shown]
+    ((asked_for),) = asked
+    ids = {"_id": {"$in": [ObjectId(shown), ObjectId(hidden)]}}
+    assert asked_for == {**ids, **expected}
+

@@ -56,7 +56,7 @@ def _column_names(active_columns) -> list[str]:
     column in an object to be understood.
     """
     names: list[str] = []
-    for column in active_columns or []:
+    for column in active_columns if isinstance(active_columns, list) else []:
         destiny = column.get("destiny") if isinstance(column, dict) else column
         if isinstance(destiny, str) and destiny not in _NON_METADATA_COLUMNS:
             names.append(destiny)

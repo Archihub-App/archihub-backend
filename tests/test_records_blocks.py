@@ -509,6 +509,7 @@ def test_an_image_is_one_page_wherever_it_is_in_a_gallery(
     [
         ([1, 2, 3], 2, 1), ([0, 1, 2], 2, 1), ([None, None], 2, 1),
         ([3], 3, 0), ([1, 3], 3, 1), ([1, 3], 2, None), ([3], 1, None), ([1], 5, None),
+        ([1], 0, None), ([1, 2], -3, None),
     ],
 )
 def test_a_page_is_found_by_the_number_it_names(numbers, wanted, position):

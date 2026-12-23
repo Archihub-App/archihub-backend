@@ -75,6 +75,8 @@ class FakeMongo:
 @pytest.fixture
 def mongo(monkeypatch):
     fake = FakeMongo()
+    # Whatever else is read on the way comes from here too, never from a server.
+    monkeypatch.setattr("archihub.infra.mongo.get_mongo", lambda *a, **k: fake)
     monkeypatch.setattr(services, "_mongo", lambda: fake)
     # Targets and assignees are valid unless a test says otherwise.
     monkeypatch.setattr(services, "may_open_target", lambda field, value, user: True)

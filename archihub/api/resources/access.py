@@ -364,6 +364,21 @@ def owns_or_supervises(username: str, resource: dict, is_admin: bool) -> bool:
     return has_permission(username, "resources.super_edit")
 
 
+def public_filter() -> dict:
+    """The rule of :func:`is_public` stated as a query.
+
+    Published, no access right of its own or inherited, and a content type that
+    declares no ``viewRoles``. What caches a read of it depends on
+    ``resources`` and ``post_types``, the collections it reads.
+    """
+    reserved = _mongo().distinct("post_types", "slug", {"viewRoles.0": {"$exists": True}})
+    return {
+        "status": "published",
+        "post_type": {"$nin": sorted(reserved)},
+        "$and": [access_rights_clause(None)],
+    }
+
+
 def is_public(resource: dict) -> bool:
     """Whether an anonymous caller may see this resource.
 

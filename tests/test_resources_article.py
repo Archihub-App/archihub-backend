@@ -51,6 +51,8 @@ class FakeMongo:
 @pytest.fixture
 def mongo(monkeypatch):
     fake = FakeMongo()
+    # Whatever else is read on the way comes from here too, never from a server.
+    monkeypatch.setattr("archihub.infra.mongo.get_mongo", lambda *a, **k: fake)
     monkeypatch.setattr(article, "_mongo", lambda: fake)
     monkeypatch.setattr(article.access, "_mongo", lambda: fake)
     monkeypatch.setattr(article.hierarchy, "_mongo", lambda: fake)
