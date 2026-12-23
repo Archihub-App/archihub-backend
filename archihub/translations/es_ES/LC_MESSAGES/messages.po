@@ -2647,3 +2647,9 @@ msgstr "El último administrador debe conservar el rol de administrador"
 
 msgid "The duration must be between 1 and {limit} days"
 msgstr "La duración debe estar entre 1 y {limit} días"
+
+msgid "The filter is not valid"
+msgstr "El filtro no es válido"
+
+msgid "Invalid schedule for {task}"
+msgstr "Programación no válida para {task}"
