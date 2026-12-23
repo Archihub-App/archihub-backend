@@ -68,7 +68,7 @@ install_system_packages() {
     local manifest="$1" plugin="$2"
     local -a wanted=()
 
-    while IFS= read -r line; do
+    while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%%#*}"
         line="$(echo "$line" | tr -d '[:space:]')"
         [[ -z "$line" ]] && continue
@@ -100,7 +100,7 @@ install_python_packages() {
     : > "$plain"
     : > "$deferred"
 
-    while IFS= read -r raw; do
+    while IFS= read -r raw || [[ -n "$raw" ]]; do
         local line="${raw%%$'\r'}"
         local trimmed="${line#"${line%%[![:space:]]*}"}"
         [[ -z "$trimmed" || "$trimmed" == \#* ]] && continue
