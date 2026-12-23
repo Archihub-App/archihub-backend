@@ -93,6 +93,36 @@ def test_set_first_time_requires_every_field(mongo, body):
     assert status == 400
 
 
+@pytest.mark.parametrize(
+    "change",
+    [{"username": "  "}, {"username": 5}, {"password": 1234, "confirmPassword": 1234},
+     {"typeTemplate": "other"}, {"typeTemplate": ["basic"]}],
+)
+def test_onboarding_refuses_before_changing_anything(mongo, monkeypatch, change):
+    """Past the claim, a refusal would leave an administrator and no catalogue."""
+    mongo.counts["users"] = 0
+    monkeypatch.setattr(services, "_claim_onboarding", lambda: pytest.fail("claimed"))
+    body = {"username": "a", "password": "p", "confirmPassword": "p", "typeTemplate": "basic"}
+    assert services.set_first_time({**body, **change})[1] == 400
+
+
+def test_onboarding_that_breaks_can_be_tried_again(mongo, monkeypatch):
+    released = []
+    mongo.counts["users"] = 0
+    monkeypatch.setattr(services, "_claim_onboarding", lambda: True)
+    monkeypatch.setattr(services, "release_onboarding_claim", lambda: released.append(1))
+
+    def broken():
+        raise ConnectionError("no database")
+
+    monkeypatch.setattr(services, "set_system_setting", broken)
+    with pytest.raises(ConnectionError):
+        services.set_first_time(
+            {"username": "a", "password": "p", "confirmPassword": "p", "typeTemplate": "basic"}
+        )
+    assert released == [1]
+
+
 def test_set_first_time_checks_the_password_confirmation(mongo, monkeypatch):
     """A mistyped confirmation must not silently create the administrator with
     the first value."""
@@ -750,6 +780,40 @@ def test_migrate_authorisation_vocabularies_from_legacy_lists(seeded):
     res2 = services.migrate_authorisation_vocabularies()
     assert res2["migrated_rights"] == 0
     assert res2["migrated_roles"] == 0
+
+
+@pytest.mark.parametrize("name", ["Roles", "Niveles de acceso"])
+def test_a_catalogue_vocabulary_named_like_the_system_ones_is_left_alone(seeded, name):
+    """Only the instance's own roles and rights live in the settings: a list
+    somebody creates for cataloguing keeps its place, whatever it is called."""
+    from bson.objectid import ObjectId
+
+    from archihub.api.system import services
+
+    term = ObjectId()
+    seeded.insert_record("options", {"_id": term, "term": "Fotógrafo"})
+    seeded.insert_record("lists", {"_id": ObjectId(), "name": name, "options": [str(term)]})
+
+    services.migrate_authorisation_vocabularies()
+
+    assert seeded.get_record("lists", {"name": name})
+    record = seeded.get_record("system", {"name": "access_rights"})
+    assert record["options"] == [] and record["roles"] == []
+
+
+def test_a_vocabulary_whose_terms_cannot_be_read_is_not_removed(seeded, monkeypatch):
+    from bson.objectid import ObjectId
+
+    from archihub.api.system import services
+
+    list_id = ObjectId()
+    seeded.insert_record("lists", {"_id": list_id, "name": "x", "options": [str(ObjectId())]})
+    seeded.update_record(
+        "system", {"name": "access_rights"},
+        {"data": [{"id": "access_rights_list", "value": str(list_id)}]},
+    )
+    services.migrate_authorisation_vocabularies()
+    assert seeded.get_record("lists", {"_id": list_id})
 
 
 def test_the_default_cataloguing_type_is_set(seeded):

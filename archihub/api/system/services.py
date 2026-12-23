@@ -109,6 +109,11 @@ def migrate_authorisation_vocabularies() -> dict:
     `user_roles_list`, this moves their options into the `access_rights`
     document in the `system` collection, removes external list references from `data`,
     and cleans up the old list entries from the `lists` collection.
+
+    A list is taken when the document refers to it, or by its name while the
+    document has never held that vocabulary. Afterwards a list called "Roles" is
+    an ordinary vocabulary of the catalogue, whether or not the instance has
+    roles of its own.
     """
     mongo = _mongo()
     system_record = mongo.get_record(COLLECTION, {"name": "access_rights"})
@@ -126,6 +131,9 @@ def migrate_authorisation_vocabularies() -> dict:
             "data": [],
         }
         mongo.insert_record(COLLECTION, system_record)
+        by_name = {"options", "roles"}
+    else:
+        by_name = {field for field in ("options", "roles") if field not in system_record}
 
     migrated_rights = 0
     migrated_roles = 0
@@ -148,7 +156,7 @@ def migrate_authorisation_vocabularies() -> dict:
             except Exception:
                 list_record = mongo.get_record("lists", {"_id": str(rights_list_id)})
 
-        if not list_record:
+        if not list_record and "options" in by_name:
             list_record = mongo.get_record("lists", {"name": "Niveles de acceso"})
 
         if list_record:
@@ -168,7 +176,8 @@ def migrate_authorisation_vocabularies() -> dict:
                 migrated_rights = len(resolved_options)
             else:
                 updated_fields.setdefault("options", [])
-            if "_id" in list_record:
+            # A list whose terms could not be read is kept.
+            if "_id" in list_record and (resolved_options or not raw_opts):
                 lists_to_remove.append(list_record["_id"])
         else:
             updated_fields.setdefault("options", [])
@@ -188,7 +197,7 @@ def migrate_authorisation_vocabularies() -> dict:
             except Exception:
                 roles_list_record = mongo.get_record("lists", {"_id": str(roles_list_id)})
 
-        if not roles_list_record:
+        if not roles_list_record and "roles" in by_name:
             roles_list_record = mongo.get_record("lists", {"name": "Roles"})
 
         if roles_list_record:
@@ -208,7 +217,7 @@ def migrate_authorisation_vocabularies() -> dict:
                 migrated_roles = len(resolved_roles)
             else:
                 updated_fields.setdefault("roles", [])
-            if "_id" in roles_list_record:
+            if "_id" in roles_list_record and (resolved_roles or not raw_roles):
                 lists_to_remove.append(roles_list_record["_id"])
         else:
             updated_fields.setdefault("roles", [])
@@ -755,9 +764,14 @@ def set_first_time(body: dict) -> tuple[dict, int]:
     if not is_first_time():
         return {"msg": _("The system is already configured")}, 400
 
+    # Everything is checked before the claim is taken: past it, a refusal leaves
+    # an instance half configured.
     required = ("username", "password", "confirmPassword", "typeTemplate")
-    if any(not body.get(field) for field in required):
+    if any(not isinstance(body.get(field), str) or not body[field].strip() for field in required):
         return {"msg": _("All fields are required")}, 400
+
+    if body["typeTemplate"] not in TYPE_TEMPLATES:
+        return {"msg": _("Unknown type template")}, 400
 
     if body["password"] != body["confirmPassword"]:
         # Compared, not assumed: a mistyped confirmation would otherwise create
@@ -767,29 +781,33 @@ def set_first_time(body: dict) -> tuple[dict, int]:
     if not _claim_onboarding():
         return {"msg": _("The system is already configured")}, 400
 
-    set_system_setting()
-
     from archihub.api.users.services import register_user
 
-    result, status = register_user(
-        {
-            "username": body["username"],
-            "name": body["username"],
-            "password": body["password"],
-            "roles": [
-                {"id": role}
-                for role in ("admin", "editor", "user", "super_editor", "publisher")
-            ],
-            "accessRights": [],
-            "verified": True,
-        }
-    )
+    username = body["username"].strip()
+    try:
+        set_system_setting()
+        result, status = register_user(
+            {
+                "username": username,
+                "name": username,
+                "password": body["password"],
+                "roles": [
+                    {"id": role}
+                    for role in ("admin", "editor", "user", "super_editor", "publisher")
+                ],
+                "accessRights": [],
+                "verified": True,
+            }
+        )
+    except Exception:
+        release_onboarding_claim()
+        raise
     if status != 201:
         # Nobody was created, so onboarding may be tried again.
         release_onboarding_claim()
         return {"msg": result.get("msg", _("Could not create the administrator"))}, status
 
-    error = seed_starter_catalogue(body["typeTemplate"], body["username"])
+    error = seed_starter_catalogue(body["typeTemplate"], username)
     if error:
         # The administrator exists by now, so onboarding is over and cannot be
         # retried through this route. Say what is missing rather than a generic
@@ -797,7 +815,7 @@ def set_first_time(body: dict) -> tuple[dict, int]:
         logger.error("Instance configured but the starter catalogue is incomplete: %s", error)
         return {"msg": error}, 500
 
-    _register_log(body["username"], "system_setup", {"template": body["typeTemplate"]})
+    _register_log(username, "system_setup", {"template": body["typeTemplate"]})
     logger.info("Instance configured; administrator created and starter catalogue seeded")
     return {"msg": _("System configured successfully")}, 201
 
