@@ -115,6 +115,7 @@ def lookup(identifier: str) -> dict | None:
             seen.append(candidate)
 
     filters = {
+        "active": True,
         "$or": [
             {field: candidate}
             for candidate in seen

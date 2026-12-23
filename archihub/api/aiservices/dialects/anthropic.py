@@ -35,9 +35,9 @@ API_VERSION = "2023-06-01"
 #: so that a missing option is not a hard failure; any real caller sets it.
 FALLBACK_MAX_TOKENS = 4096
 
-#: Extended thinking's token allowance, when the caller asks for it but does not
-#: say how much. The API requires `max_tokens` to exceed this, so `_body` grows
-#: `max_tokens` to make room rather than sending a request the provider refuses.
+#: The allowance of a model that thinks against a budget. The API requires
+#: `max_tokens` to exceed it, and thinking counts towards that limit on every
+#: model, so `_body` grows `max_tokens` to make room.
 THINKING_BUDGET_TOKENS = 4096
 
 #: Anthropic's own server-side tool - the model issues the search itself, mid
@@ -89,12 +89,16 @@ class AnthropicDialect:
                 ModelInfo(
                     id=str(entry["id"]),
                     name=str(entry.get("display_name") or entry["id"]),
-                    context_length=first_int(entry.get("context_window")),
-                    max_output_tokens=first_int(entry.get("max_output_tokens")),
-                    # The listing does not describe capabilities, so nothing is
+                    context_length=first_int(
+                        entry.get("max_input_tokens"), entry.get("context_window")
+                    ),
+                    max_output_tokens=first_int(
+                        entry.get("max_tokens"), entry.get("max_output_tokens")
+                    ),
+                    # A gateway may describe nothing, and then nothing is
                     # claimed. Operators can supply overrides; a guess made here
                     # would be indistinguishable from fact downstream.
-                    capabilities=normalise_capabilities(entry.get("capabilities")),
+                    capabilities=normalise_capabilities(_supported(entry.get("capabilities"))),
                     metadata={"created_at": entry.get("created_at"), "type": entry.get("type")},
                 )
             )
@@ -130,14 +134,16 @@ class AnthropicDialect:
         if system:
             body["system"] = system
         if thinking_on:
-            body["thinking"] = {"type": "enabled", "budget_tokens": THINKING_BUDGET_TOKENS}
-            # Extended thinking requires `temperature` at its default (1) and
+            # The summary is asked for: several models omit it unless told.
+            body["thinking"] = {"type": "adaptive", "display": "summarized"}
+            # Thinking requires `temperature` at its default (1) and
             # `top_p`/`top_k` unset - sending either is a request the API
             # refuses, not a value it adjusts for you.
-        else:
-            for ours, theirs in (("temperature", "temperature"), ("top_p", "top_p")):
-                if options.get(ours) is not None:
-                    body[theirs] = options[ours]
+        elif options.get("temperature") is not None:
+            # One or the other: a request with both is refused.
+            body["temperature"] = options["temperature"]
+        elif options.get("top_p") is not None:
+            body["top_p"] = options["top_p"]
         if options.get("stop") is not None:
             body["stop_sequences"] = options["stop"]
 
@@ -155,10 +161,18 @@ class AnthropicDialect:
         )
 
     def chat(self, messages: list[dict], **options) -> ChatResult:
-        payload = transport.request_json(
-            "POST", self._url("messages"), headers=self._headers(),
-            json_body=self._body(messages, options, stream=False),
-        )
+        body = self._body(messages, options, stream=False)
+        while True:
+            try:
+                payload = transport.request_json(
+                    "POST", self._url("messages"), headers=self._headers(), json_body=body,
+                )
+                break
+            except errors.ProviderError as exc:
+                body = _accepted_body(body, exc)
+                if body is None:
+                    raise
+        errors.raise_if_reported(payload)
 
         text, tool_calls = [], []
         for block in payload.get("content") or []:
@@ -183,9 +197,22 @@ class AnthropicDialect:
         )
 
     def stream(self, messages: list[dict], **options) -> Iterator[ChatChunk]:
+        body = self._body(messages, options, stream=True)
+        while True:
+            started = False
+            try:
+                for chunk in self._stream_body(body):
+                    started = True
+                    yield chunk
+                return
+            except errors.ProviderError as exc:
+                body = None if started else _accepted_body(body, exc)
+                if body is None:
+                    raise
+
+    def _stream_body(self, body: dict) -> Iterator[ChatChunk]:
         lines = transport.stream_lines(
-            "POST", self._url("messages"), headers=self._headers(),
-            json_body=self._body(messages, options, stream=True),
+            "POST", self._url("messages"), headers=self._headers(), json_body=body,
         )
 
         for payload in transport.parse_sse_data(lines):
@@ -203,14 +230,40 @@ class AnthropicDialect:
                     usage=_usage(payload.get("usage")),
                 )
             elif kind == "error":
-                from archihub.api.aiservices import errors
+                errors.raise_if_reported(payload)
 
-                detail, code = errors._unpack(payload)
-                raise errors.ProviderError(
-                    errors.classify(provider_code=code, message=detail),
-                    detail or _("The provider reported an error mid-stream"),
-                    provider_code=code,
-                )
+
+def _supported(capabilities) -> list:
+    """The capability names a listing marks as supported.
+
+    Every known name is present in the listing, each with its own ``supported``.
+    """
+    if not isinstance(capabilities, dict):
+        return capabilities if isinstance(capabilities, list) else []
+    return [
+        name
+        for name, details in capabilities.items()
+        if isinstance(details, dict) and details.get("supported") is True
+    ]
+
+
+def _accepted_body(body: dict, exc: errors.ProviderError) -> dict | None:
+    """``body`` without what the model has just refused, or ``None``.
+
+    Which kind of thinking a model takes, and whether it takes a sampling
+    parameter, differs between models. The model says so when asked, which is
+    right for models released later and for gateways whose listing is silent.
+    """
+    if exc.reason is not errors.Reason.INVALID_REQUEST:
+        return None
+    message = str(exc).lower()
+
+    if (body.get("thinking") or {}).get("type") == "adaptive" and "thinking" in message:
+        return {**body, "thinking": {"type": "enabled", "budget_tokens": THINKING_BUDGET_TOKENS}}
+    for name in ("temperature", "top_p"):
+        if name in body and name in message:
+            return {key: value for key, value in body.items() if key != name}
+    return None
 
 
 def _flatten(content) -> str:

@@ -510,6 +510,180 @@ def test_anthropic_streams_typed_events(stub):
     assert chunks[-1].usage["total"] == 5
 
 
+CLAUDE_LISTING = {
+    "data": [{
+        "id": "claude-y", "display_name": "Claude Y",
+        "max_input_tokens": 1000000, "max_tokens": 128000,
+        "capabilities": {
+            "image_input": {"supported": True},
+            "batch": {"supported": True},
+            "thinking": {"supported": False, "types": {"adaptive": {"supported": False}}},
+        },
+    }]
+}
+
+
+def test_anthropic_discovery_reads_limits_and_supported_capabilities(stub):
+    stub.json("/models", CLAUDE_LISTING)
+    model = AnthropicDialect(base_url=stub.base_url, api_key="k").list_models()[0]
+
+    assert (model.context_length, model.max_output_tokens) == (1000000, 128000)
+    # Named in the listing is not the same as supported.
+    assert model.capabilities == ("image",)
+
+
+def test_anthropic_thinking_lets_the_model_decide_how_much(stub):
+    stub.json("/messages", {"content": [{"type": "text", "text": "ok"}]})
+    AnthropicDialect(base_url=stub.base_url).chat(
+        [{"role": "user", "content": "x"}], model="c", thinking=True, temperature=0.2
+    )
+
+    body = stub.requests[-1]["body"]
+    assert body["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert "temperature" not in body
+
+
+def test_anthropic_sends_one_sampling_parameter(stub):
+    stub.json("/messages", {"content": []})
+    AnthropicDialect(base_url=stub.base_url).chat([], model="c", temperature=0.2, top_p=0.9)
+    body = stub.requests[-1]["body"]
+    assert body["temperature"] == 0.2 and "top_p" not in body
+
+
+def _refusing(monkeypatch, refuses):
+    """The transport of a model that refuses some requests, and what it was sent."""
+    sent = []
+
+    def check(json_body):
+        sent.append(json_body)
+        message = refuses(json_body)
+        if message:
+            raise errors.from_response(
+                400, {"error": {"type": "invalid_request_error", "message": message}}
+            )
+
+    def request_json(method, url, *, json_body=None, **_):
+        check(json_body)
+        return {"content": [{"type": "text", "text": "ok"}]}
+
+    def stream_lines(method, url, *, json_body=None, **_):
+        check(json_body)
+        yield 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}'
+
+    monkeypatch.setattr(transport, "request_json", request_json)
+    monkeypatch.setattr(transport, "stream_lines", stream_lines)
+    return sent
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_anthropic_adapts_to_what_the_model_takes(monkeypatch, streamed):
+    """Models differ in the thinking and sampling they accept, and say so."""
+    def ask(**options):
+        dialect = AnthropicDialect(base_url="http://x")
+        if streamed:
+            return "".join(chunk.delta for chunk in dialect.stream([], model="c", **options))
+        return dialect.chat([], model="c", **options).content
+
+    sent = _refusing(
+        monkeypatch,
+        lambda b: "adaptive thinking is not supported on this model"
+        if (b.get("thinking") or {}).get("type") == "adaptive" else None,
+    )
+    assert ask(thinking=True) == "ok"
+    assert sent[-1]["thinking"]["type"] == "enabled"
+    assert sent[-1]["max_tokens"] > sent[-1]["thinking"]["budget_tokens"]
+
+    sent = _refusing(
+        monkeypatch, lambda b: "temperature: only 1 is allowed" if "temperature" in b else None
+    )
+    assert ask(temperature=0.3) == "ok"
+    assert len(sent) == 2
+
+    sent = _refusing(monkeypatch, lambda b: "messages: at least one message is required")
+    with pytest.raises(errors.ProviderError):
+        ask(temperature=0.3, thinking=False)
+    assert len(sent) == 1
+
+
+def test_a_conversation_too_long_is_recognised_under_a_generic_code():
+    """It is the one refusal that sending less recovers from."""
+    error = errors.from_response(400, {
+        "type": "error",
+        "error": {"type": "invalid_request_error",
+                  "message": "prompt is too long: 210000 tokens > 200000 maximum"},
+    })
+    assert error.reason is errors.Reason.CONTEXT_LENGTH
+
+
+@pytest.mark.parametrize(
+    "dialect,path,frame",
+    [
+        (OpenAICompatibleDialect, "/chat/completions",
+         'data: {"error": {"code": 429, "message": "slow down"}, "choices": []}\n\n'),
+        (OllamaDialect, "/api/chat", '{"error": "rate limit"}\n'),
+        (GoogleDialect, "/models/m:streamGenerateContent",
+         'data: {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "x"}}\n\n'),
+    ],
+)
+def test_a_failure_reported_inside_a_stream_is_raised(stub, dialect, path, frame):
+    """Skipped as an ordinary frame it would end in an empty answer."""
+    stub.text(path, frame)
+    with pytest.raises(errors.ProviderError) as caught:
+        list(dialect(base_url=stub.base_url).stream([], model="m"))
+    assert caught.value.reason is errors.Reason.RATE_LIMITED
+
+
+def test_a_failure_answered_as_a_success_is_raised(stub):
+    stub.json("/chat/completions", {"error": {"code": 502, "message": "upstream"}})
+    with pytest.raises(errors.ProviderError) as caught:
+        OpenAICompatibleDialect(base_url=stub.base_url).chat([], model="m")
+    assert caught.value.reason is errors.Reason.UNAVAILABLE
+
+
+def test_a_prompt_google_blocks_is_not_an_empty_answer(stub):
+    stub.json("/models/m:generateContent", {"promptFeedback": {"blockReason": "SAFETY"}})
+    with pytest.raises(errors.ProviderError) as caught:
+        GoogleDialect(base_url=stub.base_url).chat([], model="m")
+    assert caught.value.reason is errors.Reason.CONTENT_FILTERED
+
+
+def test_a_google_model_is_not_refused_an_image_its_listing_is_silent_about(stub):
+    from archihub.api.aiservices import chat
+
+    stub.json("/models", {
+        "models": [{"name": "models/g", "supportedGenerationMethods": ["generateContent"]}]
+    })
+    model = GoogleDialect(base_url=stub.base_url).list_models()[0]
+    image = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:"}}]}]
+    chat.check_capabilities(model, image, {})
+    with pytest.raises(chat.CapabilityError):
+        chat.check_capabilities(model, [], {"tools": [{}]})
+
+
+def test_image_bytes_that_do_not_decode_are_the_providers_failure():
+    from archihub.api.aiservices.dialects.base import decode_image_payload
+
+    with pytest.raises(errors.ProviderError):
+        decode_image_payload("a")
+
+
+@pytest.mark.parametrize(
+    "values,valid",
+    [
+        ({"capabilities": ["image"], "context_length": 8000, "metadata": {}, "name": "x"}, True),
+        ({"capabilities": None}, True),
+        ({"capabilities": "image"}, False),
+        ({"capabilities": [1]}, False),
+        ({"context_length": "8000"}, False),
+        ({"max_output_tokens": True}, False),
+        ({"metadata": []}, False),
+        ({"name": {"$ne": 1}}, False),
+    ],
+)
+def test_operator_metadata_has_the_kind_the_catalogue_reads(values, valid):
+    assert (catalogue.invalid_override(values) is None) is valid
+
+
 # ---------------------------------------------------------------------------
 # Catalogue behaviour
 # ---------------------------------------------------------------------------

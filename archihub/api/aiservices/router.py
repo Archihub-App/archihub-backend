@@ -243,6 +243,9 @@ def set_model_metadata(
     """
     if providers.load(provider_id) is None:
         return JSONResponse(status_code=404, content={"msg": _("Provider not found")})
+    message = catalogue.invalid_override(body)
+    if message:
+        return JSONResponse(status_code=400, content={"msg": message})
 
     return JSONResponse(
         status_code=200,
@@ -288,7 +291,7 @@ def send_chat(
     message = conversations.validate_messages(messages)
     if message:
         return JSONResponse(status_code=400, content={"msg": message})
-    if not body.get("model"):
+    if not body.get("model") or not isinstance(body["model"], str):
         return JSONResponse(status_code=400, content={"msg": _("You must specify a model")})
 
     options = {

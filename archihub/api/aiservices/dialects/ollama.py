@@ -186,6 +186,7 @@ class OllamaDialect:
                 continue
             if not isinstance(payload, dict):
                 continue
+            errors.raise_if_reported(payload)
 
             message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
             yield ChatChunk(

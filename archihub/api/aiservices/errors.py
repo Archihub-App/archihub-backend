@@ -34,6 +34,8 @@ import logging
 from functools import lru_cache
 from pathlib import Path
 
+from archihub.core.i18n import gettext as _
+
 logger = logging.getLogger(__name__)
 
 
@@ -152,7 +154,12 @@ def classify(
     if provider_code:
         mapped = rules.get("codes", {}).get(str(provider_code).lower())
         if mapped:
-            return Reason(mapped)
+            reason = Reason(mapped)
+            # "Invalid request" is a family rather than a cause: some providers
+            # say that a conversation is too long only in the message.
+            if reason is Reason.INVALID_REQUEST and message:
+                return _from_phrases(rules, message) or reason
+            return reason
 
     # 2. The HTTP status.
     if status_code is not None:
@@ -201,6 +208,25 @@ def from_response(status_code: int, body: object, *, message: str = "") -> Provi
     text = message or detail or f"HTTP {status_code}"
     reason = classify(status_code=status_code, provider_code=code, message=text)
     return ProviderError(reason, text, status_code=status_code, provider_code=code)
+
+
+def raise_if_reported(payload: dict) -> None:
+    """Raise what a provider reports inside a response it answered as a success.
+
+    A stream has already sent its status when it fails, and a gateway can answer
+    200 with the failure of the provider behind it. Read as an ordinary payload
+    either one is an empty answer.
+    """
+    if not payload.get("error"):
+        return
+    detail, code = _unpack(payload)
+    status = int(code) if code and code.isdigit() and 400 <= int(code) < 600 else None
+    raise ProviderError(
+        classify(status_code=status, provider_code=code, message=detail),
+        detail or _("The provider reported an error mid-stream"),
+        status_code=status,
+        provider_code=code,
+    )
 
 
 def _unpack(body: object) -> tuple[str, str | None]:

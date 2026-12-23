@@ -19,6 +19,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from archihub.api.aiservices import errors
+from archihub.core.i18n import gettext as _
+
 logger = logging.getLogger(__name__)
 
 #: Things a model may be able to do. A closed vocabulary so callers can branch
@@ -244,11 +247,16 @@ def decode_image_payload(raw: str, *, default_mime: str = "image/png") -> tuple[
     value = (raw or "").strip()
     mime_hint = default_mime
     if value.startswith("data:"):
-        header, _, encoded = value.partition(",")
+        header, _sep, encoded = value.partition(",")
         declared_mime = header[5:].split(";")[0].strip()
         if declared_mime:
             mime_hint = declared_mime
         value = encoded
 
-    data = base64.b64decode(value)
+    try:
+        data = base64.b64decode(value)
+    except ValueError:
+        raise errors.ProviderError(
+            errors.Reason.INVALID_REQUEST, _("The provider did not return image bytes")
+        ) from None
     return data, sniff_image_mime(data, fallback=mime_hint)

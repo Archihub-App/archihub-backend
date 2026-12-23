@@ -190,6 +190,7 @@ class OpenAICompatibleDialect:
             headers=self._headers(),
             json_body=self._body(messages, options, stream=False),
         )
+        errors.raise_if_reported(payload)
         return self._result(payload)
 
     def stream(self, messages: list[dict], **options) -> Iterator[ChatChunk]:
@@ -201,6 +202,7 @@ class OpenAICompatibleDialect:
         )
 
         for payload in transport.parse_sse_data(lines):
+            errors.raise_if_reported(payload)
             chunk = self._chunk(payload)
             if chunk is not None:
                 yield chunk

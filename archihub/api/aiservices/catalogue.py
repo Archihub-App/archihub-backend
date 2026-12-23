@@ -188,6 +188,25 @@ def load_overrides(provider_id: str) -> dict[str, dict]:
     return overrides
 
 
+def invalid_override(values: dict) -> str | None:
+    """What is wrong with an operator's metadata, or ``None``.
+
+    The catalogue compares these with what a request needs, so a value of
+    another kind is refused here rather than when the model is next used.
+    """
+    def is_kind(field: str, value) -> bool:
+        if field in ("context_length", "max_output_tokens"):
+            return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        if field == "capabilities":
+            return isinstance(value, list) and all(isinstance(item, str) for item in value)
+        return isinstance(value, dict if field == "metadata" else str)
+
+    for field in ("name", "context_length", "max_output_tokens", "capabilities", "metadata"):
+        if values.get(field) is not None and not is_kind(field, values[field]):
+            return _("{field} is not valid", field=field)
+    return None
+
+
 def set_override(provider_id: str, model_id: str, values: dict, user: str | None = None) -> dict:
     """Record what an operator knows about a model that its provider does not say."""
     import datetime

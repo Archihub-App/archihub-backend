@@ -240,6 +240,10 @@ def _validate(payload: dict, *, creating: bool, allow_internal: bool = False) ->
             if not payload.get(field):
                 return _("{field} is missing", field=field)
 
+    for field in ("name", "dialect", "default_model"):
+        if payload.get(field) is not None and not isinstance(payload[field], str):
+            return _("{field} is not valid", field=field)
+
     dialect = payload.get("dialect")
     if dialect is not None:
         if dialect not in DIALECT_NAMES:
@@ -266,6 +270,12 @@ def _validate(payload: dict, *, creating: bool, allow_internal: bool = False) ->
     if "enabled" in payload and not isinstance(payload["enabled"], bool):
         return _("enabled must be true or false")
 
+    return None
+
+
+def _invalid_key(body: dict) -> str | None:
+    if body.get("key") is not None and not isinstance(body["key"], str):
+        return _("{field} is not valid", field="key")
     return None
 
 
@@ -300,7 +310,7 @@ def load(provider_id: str) -> dict | None:
 
 def create(body: dict, user: str, *, is_admin: bool = False) -> tuple[dict, int]:
     payload = _client_fields(body)
-    message = _validate(payload, creating=True, allow_internal=is_admin)
+    message = _invalid_key(body) or _validate(payload, creating=True, allow_internal=is_admin)
     if not message and MASKED_HEADER_VALUE in (payload.get("headers") or {}).values():
         message = _("Every header needs a value")
     if message:
@@ -348,7 +358,7 @@ def update(provider_id: str, body: dict, user: str, *, is_admin: bool = False) -
             headers[name] = value
         payload["headers"] = headers
 
-    message = _validate(payload, creating=False, allow_internal=is_admin)
+    message = _invalid_key(body) or _validate(payload, creating=False, allow_internal=is_admin)
     if message:
         return {"msg": message}, 400
 

@@ -23,6 +23,7 @@ SKILL = {
     "name": "summarise",
     "title": "Summarise a source",
     "content": "Produce five bullet points.",
+    "active": True,
 }
 
 
@@ -39,6 +40,8 @@ class FakeMongo:
             for field in clause
         }
         for row in self.rows:
+            if row.get("active") is not filters.get("active", row.get("active")):
+                continue
             if wanted & {row.get(k) for k in ("path", "command", "name", "title")}:
                 return row
         return None
@@ -76,6 +79,11 @@ def test_inline_tokens_are_stripped_from_the_message(message, expected_text, exp
 def test_a_skill_is_found_by_any_of_its_names(skills):
     for identifier in ("research/summarise.md", "research/summarise", "summarise"):
         assert skill_context.lookup(identifier) is not None, identifier
+
+
+def test_a_deleted_skill_is_not_applied(skills):
+    skills.rows[:] = [{**SKILL, "active": False}]
+    assert skill_context.lookup("summarise") is None
 
 
 def test_a_traversal_identifier_simply_matches_nothing(skills):

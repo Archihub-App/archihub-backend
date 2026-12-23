@@ -123,6 +123,8 @@ class GoogleDialect:
                 "description": entry.get("description"),
                 "version": entry.get("version"),
                 "methods": methods,
+                # The listing says how a model is called, not what it accepts.
+                "unstated": ["image", "audio"],
             },
         )
 
@@ -180,6 +182,7 @@ class GoogleDialect:
             headers=self._headers(),
             json_body=self._body(messages, options),
         )
+        _raise_if_refused(payload)
         candidate = (payload.get("candidates") or [{}])[0]
 
         return ChatResult(
@@ -199,6 +202,7 @@ class GoogleDialect:
         )
 
         for payload in transport.parse_sse_data(lines):
+            _raise_if_refused(payload)
             candidate = (payload.get("candidates") or [{}])[0]
             yield ChatChunk(
                 delta=_text(candidate),
@@ -285,6 +289,18 @@ class GoogleDialect:
         raise errors.ProviderError(
             errors.Reason.INVALID_REQUEST,
             _("The provider did not return an image"),
+        )
+
+
+def _raise_if_refused(payload: dict) -> None:
+    """A blocked prompt comes back as a success with no candidates."""
+    errors.raise_if_reported(payload)
+    feedback = payload.get("promptFeedback")
+    if isinstance(feedback, dict) and feedback.get("blockReason") and not payload.get("candidates"):
+        raise errors.ProviderError(
+            errors.Reason.CONTENT_FILTERED,
+            _("The provider refused this content"),
+            provider_code=str(feedback["blockReason"]),
         )
 
 

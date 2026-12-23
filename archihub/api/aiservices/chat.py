@@ -90,6 +90,8 @@ def check_capabilities(model, messages: list[dict], options: dict) -> None:
 
     missing = required_capabilities(messages, options) - set(model.capabilities)
     missing.discard("chat")
+    # What the listing says nothing about, whatever else it does declare.
+    missing -= set(model.metadata.get("unstated") or ())
     if missing:
         raise CapabilityError(
             _(

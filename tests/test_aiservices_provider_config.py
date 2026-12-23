@@ -213,3 +213,10 @@ def test_malformed_headers_are_refused_not_a_server_error(mongo, headers):
     provider_id = create({"base_url": "https://api.example.test"})[0]["id"]
     payload, status = providers.update(provider_id, {"headers": headers}, "u")
     assert status == 400
+
+
+@pytest.mark.parametrize("change", [{"key": 5}, {"name": {"$ne": ""}}, {"default_model": ["m"]}])
+def test_a_provider_field_is_text(mongo, change):
+    provider_id = create({"base_url": "https://api.example.test/v1"})[0]["id"]
+    assert providers.update(provider_id, change, "u")[1] == 400
+    assert create({"base_url": "https://api.example.test/v1", **change})[1] == 400
