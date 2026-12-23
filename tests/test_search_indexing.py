@@ -144,6 +144,18 @@ def test_a_repeater_is_not_indexed():
     assert "authors" not in document.get("metadata", {})
 
 
+@pytest.mark.parametrize(
+    "coordinates", [5, "ab", ["a", "b"], [None, 1], {"x": 1, "y": 2}, [10, 95], [float("nan"), 1]]
+)
+def test_an_unusable_point_costs_only_that_point(coordinates):
+    """The index rejects a whole document over one malformed geometry."""
+    document = {"place": [{"coordinates": coordinates}, {"coordinates": [-74.0, 4.6]}]}
+
+    documents._apply_location(document, "place", lambda *args: None)
+
+    assert document["place"] == [{"type": "Point", "coordinates": [-74.0, 4.6]}]
+
+
 def test_a_location_with_explicit_coordinates_becomes_a_geojson_point():
     resource = {
         "status": "published",

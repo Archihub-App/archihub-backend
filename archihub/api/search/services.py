@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import logging
 
+from archihub.api.records.access import RULE_FIELDS
 from archihub.api.search import query as query_builder
 from archihub.core.i18n import gettext as _
 from archihub.core.security.jwt import ROLE_FAILURE_STATUS
@@ -109,8 +110,33 @@ def _declared_fields(
 
     readable, withheld = field_visibility(post_types, user, public=public)
     declared = {field["destiny"] for field in readable}
-    text = {field["destiny"] for field in readable if field.get("type") in ("text", "text-area")}
+    text = {field["destiny"] for field in readable if field.get("type") == "text"}
     return declared, text, withheld
+
+
+#: Form field kinds with no value a result list can be ordered by: long prose has
+#: no unanalysed form in the index, and the rest are not single values.
+UNSORTABLE_KINDS = ("text-area", "location", "relation", "repeater")
+
+
+def _sortable(
+    body: dict, post_types: list[str], declared: set[str], user: str | None, public: bool
+) -> dict:
+    """The request, sorted by creation date where it names an unsortable field.
+
+    The catalogue listing answers the same way.
+    """
+    from archihub.api.resources.access import field_visibility
+
+    sort_by = body.get("sortBy")
+    if not isinstance(sort_by, str) or sort_by not in declared:
+        return body
+
+    readable, _withheld = field_visibility(post_types, user, public=public)
+    kinds = {field["destiny"]: field.get("type") for field in readable}
+    if kinds.get(sort_by) in UNSORTABLE_KINDS:
+        return {**body, "sortBy": "createdAt"}
+    return body
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +178,7 @@ def search(body: dict, user: str | None, *, public: bool) -> tuple[dict, int]:
 
         held_rights = access_rights_for(user)
         built = query_builder.build(
-            body,
+            _sortable(body, allowed, declared, user, public),
             statuses=statuses,
             access_rights=held_rights,
             declared_fields=declared,
@@ -173,6 +199,7 @@ def search(body: dict, user: str | None, *, public: bool) -> tuple[dict, int]:
         return {"msg": _("The search could not be completed")}, 502
 
     view = body.get("viewType") or "list"
+    _drop_hidden(raw, allowed, statuses, user, every_right=held_rights is None)
     response = shape(raw, body, view=view, every_right=held_rights is None)
     try:
         attach_previews(response["resources"], view, user=user, public=public)
@@ -181,6 +208,41 @@ def search(body: dict, user: str | None, *, public: bool) -> tuple[dict, int]:
         logger.warning("Could not attach image previews to search results", exc_info=True)
     _audit(user, body)
     return response, 200
+
+
+def _drop_hidden(
+    raw: dict, post_types: list[str], statuses: list[str], user: str | None, *, every_right: bool
+) -> None:
+    """Leave out the hits the caller may not open according to the catalogue.
+
+    The index follows the catalogue through a queue, so for a moment - or for
+    longer, while the queue is stopped - a document may describe a resource that
+    has since been restricted, withdrawn or reclassified. The catalogue decides.
+    ``total`` stays the index's own count.
+    """
+    from bson.objectid import ObjectId
+
+    from archihub.api.resources.access import access_rights_clause
+
+    found = raw.get("hits") or {}
+    hits = found.get("hits") or []
+    if not hits:
+        return
+
+    filters: dict = {
+        "_id": {"$in": [ObjectId(h["_id"]) for h in hits if ObjectId.is_valid(str(h.get("_id")))]},
+        "post_type": {"$in": post_types},
+        "status": {"$in": statuses},
+    }
+    if not every_right:
+        filters["$and"] = [access_rights_clause(user)]
+
+    current = {
+        str(row["_id"]) for row in _mongo().get_all_records("resources", filters, fields={"_id": 1})
+    }
+    found["hits"] = [hit for hit in hits if str(hit.get("_id")) in current]
+    if len(found["hits"]) < len(hits):
+        logger.info("Left out %d outdated search results", len(hits) - len(found["hits"]))
 
 
 def _apply_location_filters(
@@ -317,14 +379,7 @@ PREVIEW_SUFFIXES = {"small": "_small.jpg", "medium": "_medium.jpg"}
 
 #: Record fields the preview needs: the derivative's path, and what the record
 #: access rules read.
-_PREVIEW_FIELDS = {
-    "processing.fileProcessing": 1,
-    "accessRights": 1,
-    "parent": 1,
-    "temporary": 1,
-    "createdBy": 1,
-    "updatedBy": 1,
-}
+_PREVIEW_FIELDS = {"processing.fileProcessing": 1, **RULE_FIELDS}
 
 
 def attach_previews(resources: list[dict], view: str, *, user: str | None, public: bool) -> None:
@@ -371,15 +426,16 @@ def _record_entries(resource: dict) -> list[dict]:
 
 
 def _record_visibility(user: str | None, public: bool):
+    """The function that narrows a list of records to those this caller may see."""
     from archihub.api.records import access
 
     if public or user is None:
-        return access.is_public
+        return access.public_records
 
     from archihub.api.users.services import has_role
 
     is_admin = has_role(user, "admin")
-    return lambda record: access.may_view_record(user, record, is_admin)
+    return lambda records: access.visible_records(user, records, is_admin)
 
 
 def _collect_previews(candidates: list[list[dict]], wanted: int, size: str, visible) -> list[list[dict]]:
@@ -402,18 +458,19 @@ def _collect_previews(candidates: list[list[dict]], wanted: int, size: str, visi
         if not batch:
             return found
 
-        records = _load_records([str(e["id"]) for entries in batch.values() for e in entries])
+        loaded = _load_records([str(e["id"]) for entries in batch.values() for e in entries])
+        records = {str(record["_id"]): record for record in visible(loaded)}
         for index, entries in batch.items():
             for entry in entries:
                 record = records.get(str(entry["id"]))
-                if record is None or not visible(record):
+                if record is None:
                     continue
                 data = _preview_data(record, size)
                 if data is not None:
                     found[index].append({**entry, "file": data})
 
 
-def _load_records(ids: list[str]) -> dict[str, dict]:
+def _load_records(ids: list[str]) -> list[dict]:
     from bson.objectid import ObjectId
 
     object_ids = []
@@ -423,12 +480,13 @@ def _load_records(ids: list[str]) -> dict[str, dict]:
         except Exception:
             continue
     if not object_ids:
-        return {}
+        return []
 
-    found = _mongo().get_all_records(
-        "records", {"_id": {"$in": object_ids}}, fields=_PREVIEW_FIELDS
+    return list(
+        _mongo().get_all_records(
+            "records", {"_id": {"$in": object_ids}}, fields=_PREVIEW_FIELDS
+        )
     )
-    return {str(record["_id"]): record for record in found}
 
 
 def _preview_data(record: dict, size: str) -> str | None:

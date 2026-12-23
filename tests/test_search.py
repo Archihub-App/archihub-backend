@@ -204,7 +204,43 @@ def test_a_text_field_is_sorted_by_its_keyword_subfield():
         sortable_text_fields={"metadata.firstLevel.title"},
     )
 
-    assert built["sort"] == [{"metadata.firstLevel.title.keyword": {"order": "asc"}}]
+    assert built["sort"] == [
+        {"metadata.firstLevel.title.keyword": {"order": "asc", "unmapped_type": "keyword"}}
+    ]
+
+
+def test_the_identifier_is_sorted_by_its_keyword_subfield():
+    built = _build({"post_type": ["x"], "sortBy": "ident"})
+
+    assert list(built["sort"][0]) == ["ident.keyword"]
+
+
+@pytest.mark.parametrize("kind", services.UNSORTABLE_KINDS)
+def test_a_field_with_nothing_to_order_by_falls_back_to_the_creation_date(monkeypatch, kind):
+    monkeypatch.setattr(
+        "archihub.api.resources.access.field_visibility",
+        lambda post_types, user, public: ([{"destiny": "metadata.x", "type": kind}], set()),
+    )
+    body = {"post_type": ["x"], "sortBy": "metadata.x", "sortOrder": "desc"}
+
+    sortable = services._sortable(body, ["x"], {"metadata.x"}, "someone", False)
+
+    assert sortable == {**body, "sortBy": "createdAt"}
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        {"operator": {"a": 1}, "keyword": "x"}, {"operator": 3, "keyword": "x"},
+        {"activeColumns": 5}, {"activeColumns": {"a": 1}}, {"date_filters": 5},
+        {"date_filters": [{"destiny": "createdAt", "range": [{"a": 1}, 2]}]},
+        {"date_filters": {"destiny": "createdAt"}},
+    ],
+)
+def test_a_malformed_part_of_a_search_is_ignored(malformed):
+    built = _build({"post_type": ["x"], **malformed})
+
+    assert not any("range" in clause for clause in built["query"]["bool"]["filter"])
 
 
 def test_sorting_by_relevance_adds_no_sort_clause():
@@ -339,7 +375,7 @@ def previews(monkeypatch, tmp_path):
 
     def load(ids):
         state.batches.append(list(ids))
-        return {i: state.records[i] for i in ids if i in state.records}
+        return [state.records[i] for i in ids if i in state.records]
 
     def add(*records):
         for record in records:
@@ -352,8 +388,11 @@ def previews(monkeypatch, tmp_path):
     state.add = add
     monkeypatch.setattr(services, "_load_records", load)
     monkeypatch.setattr(settings_module, "get_settings", lambda: types.SimpleNamespace(web_files_path=str(tmp_path)))
-    monkeypatch.setattr(access, "may_view_record", lambda user, record, is_admin: record["visible"])
-    monkeypatch.setattr(access, "is_public", lambda record: record["visible"])
+    def shown(records):
+        return [record for record in records if record["visible"]]
+
+    monkeypatch.setattr(access, "visible_records", lambda user, records, is_admin: shown(records))
+    monkeypatch.setattr(access, "public_records", shown)
     monkeypatch.setattr("archihub.api.users.services.has_role", lambda user, role: False)
     return state
 
@@ -628,6 +667,67 @@ def test_the_cluster_error_text_is_not_returned_to_the_caller(monkeypatch):
 
     assert status == 502
     assert "archihub-prod" not in payload["msg"]
+
+
+class _Catalogue:
+    """The resources collection, matched on the parts of the filter a search sets."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.queries = []
+
+    def get_all_records(self, collection, filters=None, fields=None, **kwargs):
+        assert collection == "resources"
+        self.queries.append(filters)
+        return [
+            row for row in self.rows
+            if row["_id"] in filters["_id"]["$in"]
+            and row["post_type"] in filters["post_type"]["$in"]
+            and row["status"] in filters["status"]["$in"]
+            and ("$and" not in filters or row["open"])
+        ]
+
+
+@pytest.mark.parametrize("is_admin", [True, False])
+def test_the_catalogue_decides_when_the_index_is_behind(monkeypatch, rights, is_admin):
+    """A result is shown only if the resource it describes may still be opened."""
+    from bson.objectid import ObjectId
+
+    ids = [ObjectId() for _ in range(6)]
+    current, restricted, withdrawn, retyped, purged, last = ids
+    row = {"post_type": "x", "status": "published", "open": True}
+    catalogue = _Catalogue([
+        {**row, "_id": current},
+        {**row, "_id": restricted, "open": False},
+        {**row, "_id": withdrawn, "status": "deleted"},
+        {**row, "_id": retyped, "post_type": "y"},
+        {**row, "_id": last},
+    ])
+
+    class Client:
+        def search(self, index, body):
+            hits = [{"_id": str(one), "_source": {"accessRights": "public"}} for one in ids]
+            return {"hits": {"total": {"value": 60}, "hits": hits}}
+
+    monkeypatch.setattr(services, "_mongo", lambda: catalogue)
+    monkeypatch.setattr(services, "_client", lambda: Client())
+    monkeypatch.setattr(services, "indexing_enabled", lambda: True)
+    monkeypatch.setattr(services, "visible_types", lambda types, user: (types, None))
+    monkeypatch.setattr(services, "_declared_fields", lambda *args: (set(), set(), set()))
+    monkeypatch.setattr(services, "_may_see_deleted", lambda user: False)
+    monkeypatch.setattr(services, "access_rights_for", lambda user: None if is_admin else ["public"])
+    monkeypatch.setattr(
+        "archihub.api.resources.access.access_rights_clause", lambda user: {"rule": user}
+    )
+    monkeypatch.setattr(services, "_audit", lambda *args: None)
+
+    payload, status = services.search({"post_type": ["x"]}, "someone", public=False)
+
+    expected = [current, restricted, last] if is_admin else [current, last]
+    assert status == 200
+    assert [r["id"] for r in payload["resources"]] == [str(one) for one in expected]
+    assert payload["total"] == 60
+    assert len(catalogue.queries) == 1
 
 
 def test_a_keyword_never_matches_a_withheld_field():

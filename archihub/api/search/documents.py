@@ -145,6 +145,15 @@ def _apply_repeater_dates(resource: dict, field: dict) -> None:
                 set_by_path(row, subfield["destiny"], to_utc_iso(existing))
 
 
+def _is_position(coordinates) -> bool:
+    """Whether a stored pair is a longitude and a latitude."""
+    if not isinstance(coordinates, (list, tuple)) or len(coordinates) != 2:
+        return False
+    if any(isinstance(n, bool) or not isinstance(n, (int, float)) for n in coordinates):
+        return False
+    return abs(coordinates[0]) <= 180 and abs(coordinates[1]) <= 90
+
+
 def _apply_location(document: dict, destiny: str, centroid_lookup) -> None:
     """A location field to GeoJSON points Elasticsearch can search.
 
@@ -165,10 +174,10 @@ def _apply_location(document: dict, destiny: str, centroid_lookup) -> None:
             coordinates = entry.get("coordinates")
             if not coordinates:
                 continue
-            if len(coordinates) != 2:
+            if not _is_position(coordinates):
                 # One unusable point costs that point, not the resource's
-                # searchability.
-                logger.warning("Ignoring a location with %d coordinates", len(coordinates))
+                # searchability: the index rejects the whole document over it.
+                logger.warning("Ignoring a location with unusable coordinates")
                 continue
             points.append({"type": "Point", "coordinates": [coordinates[0], coordinates[1]]})
             continue

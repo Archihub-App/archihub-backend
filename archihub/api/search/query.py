@@ -35,6 +35,9 @@ BASE_SOURCE = ("post_type", "accessRights", "ident", "files", "createdAt", "stat
 #: Indexed fields outside the form a keyword is matched against.
 KEYWORD_BASE_FIELDS = ("article", "ident")
 
+#: Indexed fields outside the form that hold analysed text.
+TEXT_BASE_FIELDS = ("ident", "post_type", "status")
+
 #: Publication states that exist. A public caller gets exactly one of them.
 PUBLIC_STATUS = "published"
 DRAFT_STATES = ("draft", "created", "updated")
@@ -141,7 +144,7 @@ def resolve_source(active_columns, declared_fields: set[str]) -> list[str]:
     cannot name an arbitrary indexed field and have it returned.
     """
     requested = []
-    for column in active_columns or []:
+    for column in active_columns if isinstance(active_columns, list) else []:
         destiny = column.get("destiny") if isinstance(column, dict) else column
         if isinstance(destiny, str) and destiny and destiny in declared_fields:
             requested.append(destiny)
@@ -204,7 +207,7 @@ def build(
 
     keyword = body.get("keyword")
     if isinstance(keyword, str) and keyword.strip():
-        operator = "and" if (body.get("operator") or "AND").upper() == "AND" else "or"
+        operator = "and" if str(body.get("operator") or "AND").upper() == "AND" else "or"
         matcher: dict = {
             "query": keyword,
             "default_operator": operator,
@@ -255,9 +258,12 @@ def _apply_sort(
         raise InvalidSearch(_("You don't have the required authorization"))
 
     # A text field is not sortable in Elasticsearch; its `.keyword` subfield is.
-    field = f"{sort_by}.keyword" if sort_by in sortable_text_fields else sort_by
+    is_text = sort_by in sortable_text_fields or sort_by in TEXT_BASE_FIELDS
+    field = f"{sort_by}.keyword" if is_text else sort_by
     direction = "asc" if (body.get("sortOrder") or "asc") == "asc" else "desc"
-    query["sort"] = [{field: {"order": direction}}]
+    # A field no document carries yet has no mapping; it orders nothing, and is
+    # not a failed search.
+    query["sort"] = [{field: {"order": direction, "unmapped_type": "keyword"}}]
 
 
 def _apply_filters(query: dict, body: dict, withheld_fields: set[str]) -> None:
@@ -274,11 +280,14 @@ def _apply_filters(query: dict, body: dict, withheld_fields: set[str]) -> None:
     if isinstance(parents, dict) and isinstance(parents.get("id"), str):
         filters.append({"term": {"parents.id": parents["id"]}})
 
-    for entry in body.get("date_filters") or []:
+    date_filters = body.get("date_filters")
+    for entry in date_filters if isinstance(date_filters, list) else []:
         if not isinstance(entry, dict):
             continue
         destiny, span = entry.get("destiny"), entry.get("range")
         if not isinstance(destiny, str) or not isinstance(span, list) or len(span) != 2:
+            continue
+        if not all(bound is None or isinstance(bound, (str, int, float)) for bound in span):
             continue
         if _names_withheld(destiny, withheld_fields):
             continue
