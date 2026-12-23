@@ -277,7 +277,9 @@ def validate_parent(body: dict, update: bool = False) -> dict:
     # A malformed entry means the picker sent something unusable. Treating the
     # whole set as absent keeps a bad payload from half-applying, which would
     # leave the resource in a position nobody chose.
-    if any("id" not in p for p in parent):
+    if not isinstance(parent, list) or any(
+        not isinstance(p, dict) or not isinstance(p.get("id"), str) for p in parent
+    ):
         body["parent"] = []
         body["parents"] = []
         return body
@@ -297,22 +299,38 @@ def validate_parent(body: dict, update: bool = False) -> dict:
 
     # Drop any named parent that is already an ancestor of another named parent.
     redundant = {a.get("id") for a in all_ancestors}
-    direct = [p for p in parent if p["id"] not in redundant]
-
+    direct: list[dict] = []
     closure: list[dict] = []
-    for p in direct:
-        entry = dict(p)
-        if "post_type" not in entry:
-            entry["post_type"] = _post_type_of(entry["id"])
+    for p in parent:
+        parent_id = p["id"]
+        if parent_id in redundant or any(d["id"] == parent_id for d in direct):
+            continue
+        entry = {"id": parent_id, "post_type": _parent_type(p, resource_id if update else "")}
 
         _check_parent_is_acceptable(body.get("post_type"), entry["post_type"])
 
-        closure.append(entry)
-        closure.extend(ancestors(entry["id"]))
+        direct.append(entry)
+        closure.append(dict(entry))
+        closure.extend(ancestors(parent_id))
 
     body["parents"] = _dedupe_by_id(closure)
     body["parent"] = direct
     return body
+
+
+def _parent_type(parent: dict, resource_id: str) -> str | None:
+    """The content type of a named parent, read from the parent itself.
+
+    The placement rules decide on it, so it is not taken from the request. A
+    parent that no longer exists is refused, unless the resource is already
+    filed there: an edit may leave it where it is.
+    """
+    try:
+        return _post_type_of(parent["id"])
+    except ValidationError:
+        if resource_id and any(p.get("id") == parent["id"] for p in direct_parents(resource_id)):
+            return parent.get("post_type")
+        raise
 
 
 def _post_type_of(resource_id: str) -> str:

@@ -95,6 +95,18 @@ def set_value_by_path(document: dict, path: str, value) -> dict:
     return document
 
 
+def remove_value_by_path(document: dict, path: str) -> None:
+    """Drop a dotted path, leaving the document alone where it does not exist."""
+    *containers, last = path.split(".")
+    current = document
+    for key in containers:
+        if not isinstance(current, dict):
+            return
+        current = current.get(key)
+    if isinstance(current, dict):
+        current.pop(last, None)
+
+
 # ---------------------------------------------------------------------------
 # Per-type validators
 #
@@ -574,6 +586,8 @@ def validate_access_rights(body: dict) -> tuple[dict, str | None]:
     empty string is rejected rather than silently treated as public: it is what
     a half-filled form sends, and quietly publishing on that basis is the wrong
     default for an archive.
+
+    A list holds several rights, any one of which is enough; each must be known.
     """
     from archihub.core.roles import get_access_rights
 
@@ -585,6 +599,9 @@ def validate_access_rights(body: dict) -> tuple[dict, str | None]:
 
     if value is None:
         return body, None
+    if value == []:
+        body["accessRights"] = None
+        return body, None
     if value == "":
         return body, _("The resource must have valid access rights")
     if value == "public":
@@ -592,7 +609,8 @@ def validate_access_rights(body: dict) -> tuple[dict, str | None]:
         return body, None
 
     known = {option.get("id") for option in get_access_rights().get("options", [])}
-    if value not in known:
+    wanted = value if isinstance(value, list) else [value]
+    if any(not isinstance(right, str) or right not in known for right in wanted):
         return body, _("The resource must have valid access rights")
 
     return body, None

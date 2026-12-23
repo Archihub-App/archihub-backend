@@ -101,7 +101,10 @@ def update_files_order(resource_id: str, body: dict, user: str) -> tuple[dict, i
         return _denied()
 
     files = resource.get("filesObj") or []
-    reordered = reorder(files, body.get("files") or [])
+    moves = body.get("files") or []
+    if not isinstance(moves, list):
+        return {"msg": _('"{field}" must be a list', field="files")}, 400
+    reordered = reorder(files, moves)
 
     _mongo().update_record(
         COLLECTION,
@@ -126,7 +129,7 @@ def reorder(files: list[dict], moves: list[dict]) -> list[dict]:
     """
     ordered = sorted(
         (dict(f) for f in files if isinstance(f, dict) and f.get("id")),
-        key=lambda f: f.get("order", float("inf")),
+        key=lambda f: f["order"] if isinstance(f.get("order"), int) else float("inf"),
     )
     by_id = {f["id"]: f for f in ordered}
 
@@ -136,7 +139,7 @@ def reorder(files: list[dict], moves: list[dict]) -> list[dict]:
             continue
         file_id = move.get("id")
         position = move.get("order")
-        if file_id in by_id and isinstance(position, int) and not isinstance(position, bool):
+        if isinstance(file_id, str) and file_id in by_id and isinstance(position, int) and not isinstance(position, bool):
             targets.append((position, by_id[file_id]))
 
     moved_ids = {f["id"] for _pos, f in targets}
@@ -273,7 +276,11 @@ def update_resource_granular(
     fields = (metadata or {}).get("fields") or []
     declared = next((f for f in fields if f.get("destiny") == metadata_path), None)
 
-    if not declared or declared.get("type") not in GRANULAR_FIELD_TYPES:
+    if (
+        not declared
+        or declared.get("type") not in GRANULAR_FIELD_TYPES
+        or not access.may_read_field(declared, user, public=False)
+    ):
         return {"msg": _("Field is not text/text-area or not found in schema")}, 400
 
     body = {
@@ -393,9 +400,9 @@ def change_post_type(body: dict, user: str) -> tuple[dict, int]:
 
     resource_id = body.get("id")
     target_type = body.get("post_type")
-    if not resource_id:
+    if not resource_id or not isinstance(resource_id, str):
         return {"msg": _("Resource does not exist")}, 400
-    if not target_type:
+    if not target_type or not isinstance(target_type, str):
         return {"msg": _("You must specify a post type")}, 400
 
     object_id = _to_object_id(resource_id)

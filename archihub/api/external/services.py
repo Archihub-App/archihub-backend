@@ -149,12 +149,16 @@ def with_defaults(body: dict, *, update: bool = False) -> dict:
     """
     payload = dict(body or {})
     payload.setdefault("filesIds", [])
+    payload.pop("updateCache", None)
+    if update:
+        # What an update leaves out stays as it is stored, so nothing else has a
+        # default here.
+        payload.setdefault("deletedFiles", [])
+        return payload
+
     payload.setdefault("status", "published")
     payload.setdefault("parent", [])
     payload.setdefault("parents", [])
-    if update:
-        payload.setdefault("deletedFiles", [])
-    payload.pop("updateCache", None)
 
     if not payload.get("post_type"):
         from archihub.api.system.services import get_setting_value

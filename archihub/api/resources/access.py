@@ -261,6 +261,24 @@ def may_read_field(field: dict, user: str | None, *, public: bool) -> bool:
     return has_role(user, "admin") or holds(user, required)
 
 
+def withheld_paths(form: dict | None, user: str | None, *, public: bool) -> list[str]:
+    """The metadata paths of a form this caller may not read.
+
+    The title is never among them: every listing and every tree names a
+    resource by it.
+    """
+    from archihub.api.resources.validation import TITLE_PATH
+
+    return [
+        field["destiny"]
+        for field in (form or {}).get("fields") or []
+        if isinstance(field.get("destiny"), str)
+        and field["destiny"].startswith("metadata.")
+        and field["destiny"] != TITLE_PATH
+        and not may_read_field(field, user, public=public)
+    ]
+
+
 def field_visibility(
     post_types: list[str], user: str | None, *, public: bool
 ) -> tuple[list[dict], set[str]]:

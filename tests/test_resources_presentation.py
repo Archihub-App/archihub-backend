@@ -27,6 +27,7 @@ def test_a_metadata_date_is_iso_not_an_http_date(monkeypatch):
     monkeypatch.setattr(presentation, "describe_parents", lambda parents: [])
     monkeypatch.setattr(presentation, "child_types", lambda resource_id: [])
     monkeypatch.setattr(presentation, "build_fields", lambda *a, **k: [])
+    monkeypatch.setattr("archihub.api.types.services.get_metadata", lambda slug: {"fields": []})
 
     resource = {
         "_id": "x",
@@ -132,3 +133,50 @@ def test_an_absent_or_blank_value_is_not_rendered():
         resource = {"metadata": {"firstLevel": {"notes": value}}}
         assert presentation._render(field, resource) is None
     assert presentation._render(field, {"metadata": {"firstLevel": {}}}) is None
+
+
+# ---------------------------------------------------------------------------
+# Restricted fields
+# ---------------------------------------------------------------------------
+
+
+def _describe_restricted(monkeypatch, *, held=(), roles=(), user="alice", public=False):
+    from archihub.api.resources import presentation
+
+    fields = [
+        {"type": "text", "destiny": "metadata.firstLevel.title", "label": "Title",
+         "accessRights": ["reserved"]},
+        {"type": "text", "destiny": "metadata.firstLevel.informant", "label": "Informant",
+         "accessRights": ["reserved"]},
+        {"type": "text", "destiny": "metadata.firstLevel.place", "label": "Place"},
+    ]
+    monkeypatch.setattr(presentation, "_icon_of", lambda post_type: None)
+    monkeypatch.setattr(presentation, "describe_parents", lambda parents: [])
+    monkeypatch.setattr(presentation, "child_types", lambda resource_id: [])
+    monkeypatch.setattr("archihub.api.types.services.get_metadata", lambda slug: {"fields": fields})
+    monkeypatch.setattr("archihub.api.users.services.has_role", lambda u, role: role in roles)
+    monkeypatch.setattr("archihub.api.records.access.user_access_rights", lambda u: list(held))
+
+    resource = {
+        "_id": "x", "post_type": "fondo",
+        "metadata": {"firstLevel": {"title": "T", "informant": "Name", "place": "Here"}},
+    }
+    return presentation.describe(resource, user, public=public)
+
+
+def test_the_raw_metadata_leaves_out_what_the_caller_may_not_read(monkeypatch):
+    """The title stays: every listing names the resource by it."""
+    described = _describe_restricted(monkeypatch)
+
+    assert described["metadata"] == {"firstLevel": {"title": "T", "place": "Here"}}
+
+
+def test_the_public_metadata_leaves_out_every_restricted_field(monkeypatch):
+    described = _describe_restricted(monkeypatch, user=None, public=True, held=["reserved"])
+
+    assert "informant" not in described["metadata"]["firstLevel"]
+
+
+def test_the_raw_metadata_is_whole_for_whoever_may_read_it(monkeypatch):
+    assert _describe_restricted(monkeypatch, held=["reserved"])["metadata"]["firstLevel"]["informant"]
+    assert _describe_restricted(monkeypatch, roles=["admin"])["metadata"]["firstLevel"]["informant"]

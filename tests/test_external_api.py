@@ -222,6 +222,13 @@ def test_an_update_gets_its_deleted_files_list(monkeypatch):
     assert "deletedFiles" not in services.with_defaults({})
 
 
+def test_an_update_carries_only_what_the_integration_sent():
+    """An absent field keeps its stored value, so none may be given a default."""
+    filled = services.with_defaults({"metadata": {"a": 1}}, update=True)
+
+    assert filled == {"metadata": {"a": 1}, "filesIds": [], "deletedFiles": []}
+
+
 def test_no_default_content_type_configured_is_a_clear_refusal(monkeypatch):
     monkeypatch.setattr(
         "archihub.api.system.services.get_setting_value",

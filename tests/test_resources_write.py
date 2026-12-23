@@ -711,3 +711,194 @@ def test_a_relation_change_reindexes_the_other_side(related, monkeypatch):
     write.update(RESOURCE_ID, body(metadata={"firstLevel": {"title": "A"}}), "alice")
 
     assert ("resources_update_by_filter", {"_id": {"$in": [CHILD_ID]}}) in fired
+
+
+# ---------------------------------------------------------------------------
+# What an update leaves out, and what its caller may not see
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("missing", ["metadata", "accessRights", "parent"])
+def test_a_field_the_update_does_not_carry_keeps_its_value(mongo, monkeypatch, missing):
+    monkeypatch.setattr(
+        "archihub.core.roles.get_access_rights", lambda: {"options": [{"id": "reserved"}]}
+    )
+    mongo.user = {"accessRights": ["reserved"]}
+    mongo.resources[CHILD_ID] = resource(_id=ObjectId(CHILD_ID))
+    mongo.resources[RESOURCE_ID] = resource(
+        accessRights="reserved", parent=_under(CHILD_ID), parents=_under(CHILD_ID),
+        metadata={"firstLevel": {"title": "Original"}},
+    )
+    before = dict(mongo.resources[RESOURCE_ID])
+    sent = body(accessRights=None, parent=[], metadata={"firstLevel": {"title": "Nuevo"}})
+    del sent[missing]
+
+    _payload, status = write.update(RESOURCE_ID, sent, "alice")
+
+    stored = mongo.resources[RESOURCE_ID]
+    assert status == 200
+    assert stored[missing] == before[missing]
+    for name in {"metadata", "accessRights", "parent"} - {missing}:
+        assert stored[name] == sent[name]
+
+
+@pytest.fixture
+def restricted_form(monkeypatch):
+    monkeypatch.setattr(
+        "archihub.api.types.services.get_metadata",
+        lambda slug: {
+            "fields": [
+                {"destiny": "metadata.firstLevel.title", "type": "text", "label": "Title"},
+                {"destiny": "metadata.firstLevel.informant", "type": "text", "label": "Informant",
+                 "required": True, "accessRights": ["reserved"]},
+            ]
+        },
+    )
+
+
+@pytest.mark.parametrize("sent", [{}, {"informant": "Other"}, {"informant": ""}])
+def test_an_editor_cannot_change_a_field_they_may_not_read(mongo, restricted_form, sent):
+    mongo.resources[RESOURCE_ID] = resource(
+        metadata={"firstLevel": {"title": "T", "informant": "Name"}}
+    )
+
+    _payload, status = write.update(
+        RESOURCE_ID, body(metadata={"firstLevel": {"title": "Nuevo", **sent}}), "alice"
+    )
+
+    assert status == 200
+    assert mongo.resources[RESOURCE_ID]["metadata"]["firstLevel"] == {
+        "title": "Nuevo", "informant": "Name",
+    }
+
+
+def test_an_editor_is_not_asked_to_fill_in_a_field_they_may_not_read(
+    mongo, restricted_form, monkeypatch
+):
+    with_roles(monkeypatch, "publisher")
+    mongo.resources[RESOURCE_ID] = resource(metadata={"firstLevel": {"title": "T"}})
+
+    _payload, status = write.update(
+        RESOURCE_ID,
+        body(status="published", metadata={"firstLevel": {"title": "T", "informant": "x"}}),
+        "alice",
+    )
+
+    assert status == 200
+    assert "informant" not in mongo.resources[RESOURCE_ID]["metadata"]["firstLevel"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"status": "deleted"}, {"status": {"$ne": 1}}, {"status": "anything"},
+        {"metadata": ["x"]}, {"metadata": "x"}, {"post_type": {"$ne": 1}},
+        {"accessRights": {"$ne": 1}}, {"accessRights": [["x"]]}, {"accessRights": ["unknown"]},
+    ],
+)
+def test_a_malformed_body_is_refused_before_anything_is_written(mongo, bad):
+    mongo.resources[RESOURCE_ID] = resource()
+
+    assert write.create(body(**bad), "alice")[1] == 400
+    assert write.update(RESOURCE_ID, body(**bad), "alice")[1] == 400
+    assert mongo.inserted == [] and mongo.writes == []
+
+
+def test_malformed_file_lists_are_ignored(mongo):
+    mongo.resources[RESOURCE_ID] = resource(filesObj=[{"id": "f1", "tag": "file"}])
+
+    _payload, status = write.update(
+        RESOURCE_ID,
+        body(deletedFiles=[{"id": "f1"}], updatedFiles=[{"id": ["f1"], "order": 1}], filesIds={"a": 1}),
+        "alice",
+    )
+
+    assert status == 200
+    assert [f["id"] for f in mongo.resources[RESOURCE_ID]["filesObj"]] == ["f1"]
+
+
+def test_a_list_of_known_access_rights_is_kept(mongo, monkeypatch):
+    monkeypatch.setattr(
+        "archihub.core.roles.get_access_rights", lambda: {"options": [{"id": "a"}, {"id": "b"}]}
+    )
+    write.create(body(accessRights=["a", "b"]), "alice")
+    write.create(body(accessRights=[]), "alice")
+
+    assert [r["accessRights"] for r in mongo.inserted] == [["a", "b"], None]
+
+
+# ---------------------------------------------------------------------------
+# A record follows the resources it is filed under
+# ---------------------------------------------------------------------------
+
+
+def _filed_record(*parents):
+    return {
+        "_id": ObjectId(RECORD_ID), "status": "uploaded",
+        "parent": [{"id": p, "post_type": "carpeta"} for p in parents],
+    }
+
+
+def test_a_file_taken_out_of_a_resource_is_retired(mongo):
+    mongo.resources[RESOURCE_ID] = resource(filesObj=[{"id": RECORD_ID, "tag": "file"}])
+    mongo.records[RECORD_ID] = _filed_record(RESOURCE_ID)
+
+    write.update(RESOURCE_ID, body(deletedFiles=[RECORD_ID]), "alice")
+
+    assert mongo.records[RECORD_ID]["parent"] == []
+    assert mongo.records[RECORD_ID]["status"] == "deleted"
+
+
+def test_a_file_that_stays_is_not_detached(mongo):
+    mongo.resources[RESOURCE_ID] = resource(filesObj=[{"id": RECORD_ID, "tag": "file"}])
+    mongo.records[RECORD_ID] = _filed_record(RESOURCE_ID)
+
+    write.update(RESOURCE_ID, body(), "alice")
+
+    assert mongo.records[RECORD_ID] == _filed_record(RESOURCE_ID)
+
+
+def test_a_file_replaced_by_identical_bytes_stays(mongo, monkeypatch):
+    mongo.resources[RESOURCE_ID] = resource(filesObj=[{"id": RECORD_ID, "tag": "file"}])
+    mongo.records[RECORD_ID] = _filed_record(RESOURCE_ID)
+    monkeypatch.setattr(
+        "archihub.api.records.storage.attach_files",
+        lambda *a, **k: [{"id": RECORD_ID, "tag": "file"}],
+    )
+
+    write.update(RESOURCE_ID, body(deletedFiles=[RECORD_ID]), "alice", [_incoming_file()])
+    assert mongo.records[RECORD_ID]["status"] == "uploaded"
+
+    write.update(RESOURCE_ID, body(), "alice", [_incoming_file()])
+    assert mongo.resources[RESOURCE_ID]["filesObj"] == [{"id": RECORD_ID, "tag": "file"}]
+
+
+@pytest.mark.parametrize("elsewhere", [(), (CHILD_ID,)])
+def test_restoring_files_the_records_under_the_resource_again(mongo, elsewhere):
+    """What governs a record's access is the resources it is filed under."""
+    mongo.resources[RESOURCE_ID] = resource(filesObj=[{"id": RECORD_ID, "tag": "file"}])
+    mongo.records[RECORD_ID] = _filed_record(RESOURCE_ID, *elsewhere)
+
+    write.delete([RESOURCE_ID], "alice")
+    write.restore([RESOURCE_ID], "alice")
+
+    record = mongo.records[RECORD_ID]
+    assert {p["id"] for p in record["parent"]} == {RESOURCE_ID, *elsewhere}
+    assert record["status"] == "uploaded"
+
+
+def test_a_parents_type_is_read_not_taken_from_the_request(mongo, monkeypatch):
+    with_roles(monkeypatch, "admin")
+    mongo.types["fondo"] = {"slug": "fondo", "parentType": []}
+    mongo.types["carpeta"]["parentType"] = [{"id": "serie"}]
+    mongo.resources[CHILD_ID] = resource(_id=ObjectId(CHILD_ID), post_type="fondo")
+
+    claimed = [{"id": CHILD_ID, "post_type": "serie", "extra": 1}]
+
+    assert write.create(body(parent=claimed), "root")[1] == 400
+
+
+@pytest.mark.parametrize("parent", ["x", 5, ["x"], [{"id": {"$ne": 1}}]])
+def test_a_malformed_parent_never_reaches_a_query(mongo, parent):
+    assert write.create(body(parent=parent), "alice")[1] == 201
+    assert mongo.inserted[0]["parent"] == []

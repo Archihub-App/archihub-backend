@@ -22,8 +22,8 @@ from __future__ import annotations
 import datetime
 import logging
 
-from archihub.api.resources.access import may_read_field
-from archihub.api.resources.validation import get_value_by_path
+from archihub.api.resources.access import may_read_field, withheld_paths
+from archihub.api.resources.validation import get_value_by_path, remove_value_by_path
 from archihub.core.i18n import gettext as _
 
 logger = logging.getLogger(__name__)
@@ -81,8 +81,24 @@ def describe(resource: dict, user: str | None, *, public: bool = False) -> dict:
             resource["files"] = None
 
     resource["fields"] = build_fields(resource, user, public=public)
+    # The raw block carries what `fields` does: nothing the caller may not read.
+    _drop_withheld(resource, user, public=public)
     resource["metadata"] = _dates_as_iso(resource.get("metadata"))
     return resource
+
+
+def _drop_withheld(resource: dict, user: str | None, *, public: bool) -> None:
+    from archihub.api.types.services import get_metadata
+
+    try:
+        form = get_metadata(resource.get("post_type") or "")
+    except RuntimeError:
+        # Without its form there is no telling which fields are restricted.
+        resource["metadata"] = {"firstLevel": {"title": _title_of(resource)}}
+        return
+
+    for path in withheld_paths(form, user, public=public):
+        remove_value_by_path(resource, path)
 
 
 def _dates_as_iso(value):

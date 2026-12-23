@@ -21,6 +21,7 @@ TWO RULES ABOUT BATCHES:
 
 from __future__ import annotations
 
+import copy
 import datetime
 import logging
 
@@ -74,6 +75,23 @@ def _denied() -> tuple[dict, int]:
 # ---------------------------------------------------------------------------
 # Authorisation
 # ---------------------------------------------------------------------------
+
+
+#: The states a write may leave a resource in. The recycle bin has its own
+#: routes, which take the resource's files and descendants with it.
+WRITABLE_STATES = (STATUS_DRAFT, STATUS_PUBLISHED, "created", "updated")
+
+
+def _body_error(body: dict, stored_status: str | None = None) -> tuple[dict, int] | None:
+    """A refusal for a body whose own fields have the wrong shape, or ``None``."""
+    if body.get("post_type") and not isinstance(body["post_type"], str):
+        return {"msg": _('"{field}" must be a text value', field="post_type")}, 400
+    if not isinstance(body.get("metadata") or {}, dict):
+        return {"msg": _("The metadata must be an object")}, 400
+    status = body.get("status")
+    if status and status != stored_status and status not in WRITABLE_STATES:
+        return {"msg": _("Unknown status")}, 400
+    return None
 
 
 def may_publish(user: str, is_admin: bool) -> bool:
@@ -155,6 +173,9 @@ def create(body: dict, user: str, incoming_files=None) -> tuple[dict, int]:
         return {"msg": _("The content type is required")}, 400
     if "metadata" not in body:
         return {"msg": _("The metadata is required")}, 400
+    malformed = _body_error(body)
+    if malformed is not None:
+        return malformed
 
     if not may_create(user, post_type, is_admin):
         logger.info("Denied %s creation of a %s", user, post_type)
@@ -165,6 +186,7 @@ def create(body: dict, user: str, incoming_files=None) -> tuple[dict, int]:
         return _denied()
 
     payload = {field: body[field] for field in CLIENT_FIELDS if field in body}
+    payload["metadata"] = payload["metadata"] or {}
     payload["status"] = status
 
     try:
@@ -255,7 +277,11 @@ def _tags_of(incoming_files) -> list[dict]:
 
 
 def _temp_tags_of(temporary_files: list[dict]) -> list[dict]:
-    return [{"tag": item.get("filetag") or item.get("tag") or "file"} for item in (temporary_files or [])]
+    from archihub.api.records.storage import file_tag
+
+    return [
+        {"tag": file_tag(item.get("filetag") or item.get("tag"))} for item in (temporary_files or [])
+    ]
 
 
 def _extract_temporary_files(body: dict) -> list[dict]:
@@ -263,7 +289,7 @@ def _extract_temporary_files(body: dict) -> list[dict]:
     if isinstance(temp, list) and temp:
         return [item for item in temp if isinstance(item, dict) and item.get("id")]
     return [
-        item for item in (body.get("filesIds") or [])
+        item for item in _as_list(body.get("filesIds"))
         if isinstance(item, dict) and item.get("id")
     ]
 
@@ -308,7 +334,12 @@ def _attach(resource: dict, incoming_files, user: str, resource_id: str) -> list
 
 
 def update(resource_id: str, body: dict, user: str, incoming_files=None) -> tuple[dict, int]:
-    """Replace a resource's metadata, parents and file set."""
+    """Replace a resource's metadata, parents and file set.
+
+    A field the request does not carry keeps its stored value. Clearing one is
+    explicit: ``accessRights: null``, ``parent: []``.
+    """
+    from archihub.api.records.storage import detach_from_parent
     from archihub.api.types.services import get_metadata
     from archihub.api.users.services import has_role
 
@@ -330,6 +361,9 @@ def update(resource_id: str, body: dict, user: str, incoming_files=None) -> tupl
         # Changing type has its own route, which checks both types and the
         # metadata against the target form.
         return {"msg": _("Use change-post-type to change a resource's type")}, 400
+    malformed = _body_error(body, existing.get("status"))
+    if malformed is not None:
+        return malformed
     status = body.get("status") or existing.get("status") or STATUS_DRAFT
     if status == STATUS_PUBLISHED and not may_publish(user, is_admin):
         return _denied()
@@ -338,6 +372,11 @@ def update(resource_id: str, body: dict, user: str, incoming_files=None) -> tupl
     payload["_id"] = resource_id
     payload["post_type"] = post_type
     payload["status"] = status
+    if payload.get("metadata") is None:
+        payload.pop("metadata", None)
+    for field in ("metadata", "parent"):
+        if field not in payload and field in existing:
+            payload[field] = copy.deepcopy(existing[field])
 
     try:
         payload = hierarchy.validate_parent(payload, update=True)
@@ -356,7 +395,16 @@ def update(resource_id: str, body: dict, user: str, incoming_files=None) -> tupl
     payload = _call_hook("resource_pre_update", payload)
 
     metadata = get_metadata(post_type)
+    withheld = access.withheld_paths(metadata, user, public=False)
+    _keep_stored_values(payload, existing, withheld)
+    keeps_rights = "accessRights" not in payload
     payload, errors = validation.validate_fields(payload, metadata)
+    # The caller cannot see these fields, so they can neither change them nor be
+    # asked to correct them.
+    errors = {path: error for path, error in errors.items() if not _is_under(path, withheld)}
+    if keeps_rights:
+        payload.pop("accessRights", None)
+    _keep_stored_values(payload, existing, withheld)
     if errors:
         return {"msg": _("Error validating fields"), "errors": errors}, 400
 
@@ -372,7 +420,7 @@ def update(resource_id: str, body: dict, user: str, incoming_files=None) -> tupl
     if temp_files:
         promoted = _promote_temporary(payload, temp_files, user, resource_id)
         attached.extend(promoted)
-    files = _apply_order(kept + attached, body.get("updatedFiles") or [])
+    files = _apply_order(kept + _newly_attached(kept, attached), body.get("updatedFiles") or [])
 
     payload.pop("_id", None)
     payload["filesObj"] = files
@@ -384,8 +432,11 @@ def update(resource_id: str, body: dict, user: str, incoming_files=None) -> tupl
     # afterwards would compare the new state against itself and conclude
     # nothing had changed.
     before = _relation_ids(existing, metadata)
+    removed = _removed_records(existing, files)
 
     _mongo().update_record(COLLECTION, {"_id": object_id}, payload)
+    for record_id in removed:
+        detach_from_parent(record_id, resource_id, user)
 
     if moved:
         _rewrite_descendant_ancestry(resource_id, user)
@@ -410,13 +461,27 @@ def update(resource_id: str, body: dict, user: str, incoming_files=None) -> tupl
     return {"msg": _("Resource updated successfully")}, 200
 
 
+def _keep_stored_values(payload: dict, existing: dict, paths: list[str]) -> None:
+    """Put the stored value of each path back into an update's payload."""
+    for path in paths:
+        value = validation.get_value_by_path(existing, path)
+        if value is None:
+            validation.remove_value_by_path(payload, path)
+        else:
+            validation.set_value_by_path(payload, path, copy.deepcopy(value))
+
+
+def _is_under(path: str, parents: list[str]) -> bool:
+    return any(path == parent or path.startswith(f"{parent}.") for parent in parents)
+
+
 def _surviving_files(existing: dict, deleted_ids) -> list[dict]:
     """The resource's current files, minus the ones this request removes.
 
     De-duplicated by id, so two entries for the same file that differ only in
     ``order`` are one file.
     """
-    removed = set(deleted_ids or [])
+    removed = {i for i in _as_list(deleted_ids) if isinstance(i, str)}
     kept: list[dict] = []
     seen: set[str] = set()
 
@@ -432,11 +497,37 @@ def _surviving_files(existing: dict, deleted_ids) -> list[dict]:
     return kept
 
 
+def _as_list(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _newly_attached(kept: list[dict], attached: list[dict]) -> list[dict]:
+    """The attachments the resource does not already list under the same field.
+
+    Uploading a file the resource already holds answers with the record it has.
+    """
+    seen = {(entry.get("id"), entry.get("tag")) for entry in kept}
+    fresh = []
+    for entry in attached:
+        key = (entry.get("id"), entry.get("tag"))
+        if key not in seen:
+            seen.add(key)
+            fresh.append(entry)
+    return fresh
+
+
+def _removed_records(existing: dict, files: list[dict]) -> list[str]:
+    """The records the resource lists now and ``files`` leaves out."""
+    listed = [e.get("id") for e in existing.get("filesObj") or [] if isinstance(e, dict)]
+    held = {entry.get("id") for entry in files}
+    return [one for one in dict.fromkeys(listed) if one and one not in held]
+
+
 def _apply_order(files: list[dict], updates) -> list[dict]:
     positions = {
         u["id"]: u["order"]
-        for u in (updates or [])
-        if isinstance(u, dict) and u.get("id") and isinstance(u.get("order"), int)
+        for u in _as_list(updates)
+        if isinstance(u, dict) and isinstance(u.get("id"), str) and isinstance(u.get("order"), int)
     }
     for entry in files:
         if entry.get("id") in positions:
@@ -725,12 +816,17 @@ def _restore_one(resource_id: str, resource: dict, user: str) -> None:
     if resource.get("status") == STATUS_DELETED:
         _adjust_user_resources_count(resource.get("createdBy"), 1)
 
-    _restore_records_of(resource, user)
+    _restore_records_of(resource, resource_id, user)
     _call_hook("resource_restore", {"_id": resource_id, "post_type": resource.get("post_type")})
     _audit(user, "resource_restore", {"resource": resource_id})
 
 
-def _restore_records_of(resource: dict, user: str) -> None:
+def _restore_records_of(resource: dict, resource_id: str, user: str) -> None:
+    """Hang the resource's files off it again, reviving the ones retired with it.
+
+    A record's access is decided by the resources it is filed under, so the link
+    comes back with the resource.
+    """
     from archihub.api.records import storage
 
     for entry in resource.get("filesObj") or []:
@@ -738,19 +834,8 @@ def _restore_records_of(resource: dict, user: str) -> None:
             continue
 
         record = _mongo().get_record("records", {"_id": _to_object_id(entry["id"])})
-        if not record or record.get("status") != storage.STATUS_DELETED:
-            continue
-
-        derived = ((record.get("processing") or {}).get("files")) or []
-        _mongo().update_record(
-            "records",
-            {"_id": record["_id"]},
-            {
-                "status": storage.STATUS_PROCESSED if derived else storage.STATUS_UPLOADED,
-                "updatedAt": _now(),
-                "updatedBy": user or "system",
-            },
-        )
+        if record:
+            storage.add_parent(record, resource_id, resource, user)
 
 
 def _restore_descendants(resource_id: str, user: str, already: set[str]) -> list[str]:
