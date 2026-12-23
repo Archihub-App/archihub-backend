@@ -570,3 +570,20 @@ def test_the_listing_shows_the_level_a_resource_inherits(mongo, as_admin):
     shown = {row["id"]: row["accessRights"] for row in payload["resources"]}
     assert shown == {str(child): "reserved", str(open_child): None}
     assert all("parents" not in row for row in payload["resources"])
+
+
+# ---------------------------------------------------------------------------
+# Favourites
+# ---------------------------------------------------------------------------
+
+
+def test_the_favourites_of_a_resource_follow_its_visibility(mongo, as_user):
+    mongo.records["resources"] = {"_id": ObjectId(VALID_ID), "accessRights": "reserved", "favCount": 3}
+    missing = services.get_fav_count("not an id", "alice")
+
+    mongo.records["users"] = {"accessRights": []}
+    assert services.get_fav_count(VALID_ID, "alice") == missing
+    assert missing[1] == 404
+
+    mongo.records["users"] = {"accessRights": ["reserved"]}
+    assert services.get_fav_count(VALID_ID, "alice") == ({"favCount": 3}, 200)

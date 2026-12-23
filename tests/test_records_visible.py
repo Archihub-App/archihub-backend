@@ -68,3 +68,19 @@ def test_the_reads_do_not_grow_with_the_records(mongo):
     access.visible_records("reader", [filed(OPEN) for _ in range(500)], False)
 
     assert mongo.reads <= 2
+
+
+def test_public_records_reads_a_shared_resource_once(mongo, monkeypatch):
+    monkeypatch.setattr(resource_access, "is_public", lambda resource: "accessRights" not in resource)
+    shared = [filed(OPEN) for _ in range(500)]
+
+    assert access.public_records([*shared, filed(RESERVED), {"_id": ObjectId()}]) == shared
+    assert mongo.reads == 2
+
+
+@pytest.mark.parametrize("state", [{"status": "deleted"}, {"temporary": True}])
+def test_a_retired_or_staged_record_is_never_public(mongo, monkeypatch, state):
+    monkeypatch.setattr(resource_access, "is_public", lambda resource: True)
+
+    assert access.is_public(filed(OPEN)) is True
+    assert access.is_public(filed(OPEN, **state)) is False

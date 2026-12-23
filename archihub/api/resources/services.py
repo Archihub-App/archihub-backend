@@ -408,19 +408,15 @@ def _may_open(user: str, resource: dict, is_admin: bool) -> bool:
     return not post_type or can_view_type(user, post_type)
 
 
-def get_fav_count(resource_id: str) -> tuple[dict, int]:
+def get_fav_count(resource_id: str, user: str) -> tuple[dict, int]:
     """How many users have favourited a resource.
 
-    An unknown resource is a 404. A resource never favourited has no
+    One the caller may not see is a 404, like one that does not exist. A resource never favourited has no
     ``favCount`` field (it is written on the first favourite), and answers zero.
     """
-    object_id = _to_object_id(resource_id)
-    if object_id is None:
-        return {"msg": _("Resource does not exist")}, 404
-
-    resource = _mongo().get_record(COLLECTION, {"_id": object_id}, fields={"favCount": 1})
-    if not resource:
-        return {"msg": _("Resource does not exist")}, 404
+    resource, error = load_visible(resource_id, user, fields={"favCount": 1})
+    if error is not None:
+        return error
 
     return {"favCount": resource.get("favCount") or 0}, 200
 

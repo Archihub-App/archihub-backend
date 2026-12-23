@@ -377,7 +377,7 @@ def get_images(resource_id: str) -> tuple[dict, int]:
     resource, error = load_public(resource_id, {"filesObj": 1})
     if error is not None:
         return error
-    return files.count_images(resource)
+    return files.count_images(resource, None, public=True)
 
 
 def download(resource_id: str, kind: str):

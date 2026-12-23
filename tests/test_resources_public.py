@@ -49,18 +49,13 @@ class FakeMongo:
                 r for r in rows
                 if ((r.get("processing") or {}).get("fileProcessing") or {}).get("type") != "image"
             ]
-        return rows
-
-    def count(self, collection, filters=None):
-        wanted = {str(o) for o in (filters or {}).get("_id", {}).get("$in", [])}
         kind = (filters or {}).get("processing.fileProcessing.type")
-        rows = [r for k, r in self.records.items() if k in wanted]
         if kind:
             rows = [
                 r for r in rows
                 if ((r.get("processing") or {}).get("fileProcessing") or {}).get("type") == kind
             ]
-        return len(rows)
+        return rows
 
     def distinct(self, collection, field, filters=None):
         return list(self.distinct_values)
@@ -215,7 +210,7 @@ def test_the_listing_never_carries_a_filepath(mongo):
 def test_counting_images_of_a_resource_with_none_is_a_404(mongo):
     mongo.records[OPEN_FILE] = record(OPEN_FILE, "one.pdf")
 
-    payload, status = files.count_images(resource())
+    payload, status = files.count_images(resource(), "alice")
 
     assert status == 404
 
@@ -223,7 +218,7 @@ def test_counting_images_of_a_resource_with_none_is_a_404(mongo):
 def test_counting_images_reports_how_many(mongo):
     mongo.records[OPEN_FILE] = record(OPEN_FILE, "one.jpg", kind="image")
 
-    payload, status = files.count_images(resource())
+    payload, status = files.count_images(resource(), "alice")
 
     assert (payload, status) == ({"pages": 1}, 200)
 
@@ -245,30 +240,88 @@ def test_a_download_kind_outside_the_allowlist_is_refused(mongo, media_root, kin
     assert exc.value.status_code == 400
 
 
-def test_the_archive_name_holds_no_client_string(mongo):
-    name = files.archive_name(RESOURCE_ID, [{"_id": ObjectId(OPEN_FILE)}], "original")
+def _member(tmp_path, name, contents="x"):
+    path = tmp_path / name
+    path.write_text(contents)
+    return path, name
+
+
+def test_the_archive_name_holds_no_client_string(tmp_path):
+    name = files.archive_name(RESOURCE_ID, [_member(tmp_path, "a.pdf")], "original")
 
     assert name.startswith(files.ZIP_PREFIX)
     assert name.endswith(".zip")
     assert "/" not in name and ".." not in name
 
 
-def test_the_archive_name_changes_when_the_contents_change(mongo):
-    """A fixed name would serve a stale archive forever."""
-    first = files.archive_name(RESOURCE_ID, [{"_id": ObjectId(OPEN_FILE)}], "original")
-    second = files.archive_name(
-        RESOURCE_ID, [{"_id": ObjectId(OPEN_FILE)}, {"_id": ObjectId(RESERVED_FILE)}], "original"
+def test_the_archive_name_changes_when_the_contents_change(tmp_path):
+    """An archive is only reused for exactly the files it holds."""
+    one, two = _member(tmp_path, "a.pdf"), _member(tmp_path, "b.pdf")
+    first = files.archive_name(RESOURCE_ID, [one], "original")
+
+    assert files.archive_name(RESOURCE_ID, [one], "original") == first
+    assert files.archive_name(RESOURCE_ID, [one, two], "original") != first
+    assert files.archive_name(RESOURCE_ID, [(one[0], "renamed.pdf")], "original") != first
+
+    _member(tmp_path, "a.pdf", "processed again")
+    assert files.archive_name(RESOURCE_ID, [one], "original") != first
+
+
+def test_the_archive_name_distinguishes_the_two_kinds(tmp_path):
+    members = [_member(tmp_path, "a.pdf")]
+
+    assert files.archive_name(RESOURCE_ID, members, "original") != files.archive_name(
+        RESOURCE_ID, members, "small"
     )
 
-    assert first != second
+
+def test_files_sharing_a_name_are_all_in_the_archive(mongo, media_root):
+    ids = [OPEN_FILE, RESERVED_FILE, "6a70b833497d4440325c94c3"]
+    for index, one in enumerate(ids):
+        _place(media_root, f"{index}.pdf")
+        mongo.records[one] = {**record(one, f"{index}.pdf"), "name": "Scan.pdf" if index else "scan.pdf"}
+    subject = resource(filesObj=[{"id": one, "order": i} for i, one in enumerate(ids)])
+
+    response = files.bulk_download(subject, "original", "alice")
+
+    with zipfile.ZipFile(response.path) as archive:
+        assert archive.namelist() == ["scan.pdf", "Scan (2).pdf", "Scan (3).pdf"]
+        assert len({archive.read(name) for name in archive.namelist()}) == 3
 
 
-def test_the_archive_name_distinguishes_the_two_kinds(mongo):
-    records = [{"_id": ObjectId(OPEN_FILE)}]
+def test_a_single_unprocessed_file_is_refused_not_an_error(mongo, media_root):
+    mongo.records[OPEN_FILE] = {**record(OPEN_FILE, "one.pdf"), "processing": {}}
 
-    assert files.archive_name(RESOURCE_ID, records, "original") != files.archive_name(
-        RESOURCE_ID, records, "small"
+    with pytest.raises(files.DownloadRefused) as refused:
+        files.bulk_download(resource(), "original", "alice")
+
+    assert refused.value.status_code == 404
+
+
+def test_the_gallery_counts_only_the_images_the_caller_may_see(mongo):
+    """The count pages through the same list the gallery serves."""
+    mongo.records[OPEN_FILE] = record(OPEN_FILE, "one.jpg", kind="image")
+    mongo.records[RESERVED_FILE] = record(
+        RESERVED_FILE, "two.jpg", access_rights="reserved", kind="image"
     )
+    subject = resource(filesObj=[{"id": OPEN_FILE}, {"id": RESERVED_FILE}])
+    mongo.resources[RESOURCE_ID] = subject
+
+    for user, public_caller in (("alice", False), (None, True)):
+        payload, _status = files.count_images(subject, user, public=public_caller)
+        assert payload == {"pages": 1}
+        listed, _status = files.list_files(subject, user, 0, True, public=public_caller)
+        assert [row["displayName"] for row in listed["data"]] == ["1 images"]
+        assert listed["total"] == 1
+
+    mongo.records[OPEN_FILE]["accessRights"] = "reserved"
+    assert files.count_images(subject, "alice")[1] == 404
+    assert files.list_files(subject, "alice", 0, True)[0] == {"data": [], "total": 0}
+
+
+@pytest.mark.parametrize("page", ["x", -1, [1], {"$gt": 1}])
+def test_an_unusable_page_of_files_is_a_400(mongo, page):
+    assert files.list_files(resource(), "alice", page)[1] == 400
 
 
 def _place(media_root, name):
@@ -315,7 +368,7 @@ def test_a_file_also_filed_under_a_reserved_resource_is_not_public(mongo, media_
     subject = resource()
     mongo.resources[RESOURCE_ID] = subject
 
-    assert files._may_see(shared, None, public=True) is False
+    assert files._visible([shared], None, public=True) == []
 
 
 def test_an_archive_entry_name_cannot_escape_the_extraction_directory(mongo, media_root):

@@ -75,7 +75,8 @@ def get_by_id(record_id: str) -> tuple[dict, int]:
     record["processing"] = services._summarise_processing(record.get("processing"))
     record.pop("filepath", None)
     record["parent"] = services._describe_parents(record.get("parent") or [])
-    record.pop("parents", None)
+    for field in services.INTERNAL_FIELDS:
+        record.pop(field, None)
 
     return services.parse_result(record), 200
 

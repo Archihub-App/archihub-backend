@@ -16,6 +16,12 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+#: What the rules below read off a record. Every projection of a record whose
+#: visibility is going to be decided includes these.
+RULE_FIELDS = {
+    "accessRights": 1, "parent": 1, "status": 1, "temporary": 1, "createdBy": 1, "updatedBy": 1,
+}
+
 
 def _mongo():
     from archihub.infra.mongo import get_mongo
@@ -67,6 +73,13 @@ def may_view_record(
             return False
         return record.get("createdBy") == username or record.get("updatedBy") == username
 
+    if record.get("status") == "deleted":
+        # Retired: it hangs off no resource that could still speak for it.
+        from archihub.api.resources.access import may_see_deleted
+
+        if not may_see_deleted(username, is_admin):
+            return False
+
     if not holds(username, record.get("accessRights")):
         return False
 
@@ -78,7 +91,7 @@ def visible_records(username: str | None, records: list[dict], is_admin: bool) -
 
     The resources they are filed under, and the ancestors of those, are each
     read in one query however many records there are. Each record needs
-    ``accessRights``, ``parent``, ``temporary``, ``createdBy`` and ``updatedBy``.
+    :data:`RULE_FIELDS`.
     """
     from bson.objectid import ObjectId
 
@@ -117,7 +130,23 @@ def visible_records(username: str | None, records: list[dict], is_admin: bool) -
     return [r for r in records if may_view_record(username, r, False, parent_permits=permits)]
 
 
-def is_public(record: dict) -> bool:
+def public_records(records: list[dict]) -> list[dict]:
+    """Those of ``records`` that :func:`is_public` admits, in order.
+
+    A resource shared by several of them is read once.
+    """
+    decided: dict[str, bool] = {}
+
+    def parent_is_public(parent) -> bool:
+        key = str(parent.get("id")) if isinstance(parent, dict) else ""
+        if key not in decided:
+            decided[key] = _parent_is_public(parent)
+        return decided[key]
+
+    return [r for r in records if is_public(r, parent_is_public=parent_is_public)]
+
+
+def is_public(record: dict, *, parent_is_public=None) -> bool:
     """Whether an anonymous caller may see this record.
 
     A record is public when it restricts nothing itself **and** every resource
@@ -127,7 +156,7 @@ def is_public(record: dict) -> bool:
     A file attached to an unpublished draft is not public, even to someone who
     knows its id: ids are not secret, they appear in the authenticated listing.
     """
-    if record.get("accessRights"):
+    if record.get("accessRights") or record.get("temporary") or record.get("status") == "deleted":
         return False
 
     parents = _containing_parents(record)
@@ -136,7 +165,7 @@ def is_public(record: dict) -> bool:
         # nothing publishes it.
         return False
 
-    return all(_parent_is_public(parent) for parent in parents)
+    return all((parent_is_public or _parent_is_public)(parent) for parent in parents)
 
 
 def _containing_parents(record: dict) -> list:

@@ -69,6 +69,8 @@ def mongo(monkeypatch):
     monkeypatch.setattr(services, "_mongo", lambda: fake)
     monkeypatch.setattr(access, "_mongo", lambda: fake)
     monkeypatch.setattr("archihub.api.resources.access._mongo", lambda: fake)
+    monkeypatch.setattr("archihub.api.resources.services._mongo", lambda: fake)
+    monkeypatch.setattr("archihub.api.records.viewers._mongo", lambda: fake)
     monkeypatch.setattr(services, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(services, "_call_hook", lambda *a, **k: None)
     return fake
@@ -499,6 +501,21 @@ def test_the_gallery_respects_the_curators_order(gallery):
     assert payload["_id"]["$oid"] == "6a70b833497d4440325c9402"
 
 
+def test_a_gallery_position_counts_only_the_images_the_caller_may_see(gallery):
+    """Otherwise the position names another image than the one on the screen."""
+    gallery.records["6a70b833497d4440325c9402"]["accessRights"] = "reserved"
+
+    payload, _status = services.get_by_gallery_index({"id": RESOURCE_ID, "index": 0}, "alice")
+
+    assert payload["_id"]["$oid"] == "6a70b833497d4440325c9403"
+
+
+def test_the_gallery_of_a_resource_the_caller_may_not_see_is_404(gallery):
+    gallery.resources[RESOURCE_ID]["accessRights"] = "reserved"
+
+    assert services.get_by_gallery_index({"id": RESOURCE_ID, "index": 0}, "alice")[1] == 404
+
+
 def test_an_index_past_the_end_is_404(gallery):
     _payload, status = services.get_by_gallery_index({"id": RESOURCE_ID, "index": 99}, "alice")
     assert status == 404
@@ -570,11 +587,20 @@ def test_updating_a_missing_record_is_404(mongo):
 
 def test_a_record_never_favourited_reports_zero(mongo):
     mongo.records[RECORD_ID] = record()
-    assert services.get_fav_count(RECORD_ID) == ({"favCount": 0}, 200)
+    assert services.get_fav_count(RECORD_ID, "alice") == ({"favCount": 0}, 200)
+
+
+def test_the_favourites_of_a_record_follow_its_visibility(mongo):
+    mongo.records[RECORD_ID] = record(accessRights="reserved", favCount=3)
+    mongo.user = {"accessRights": []}
+    assert services.get_fav_count(RECORD_ID, "alice")[1] == services.ROLE_FAILURE_STATUS
+
+    mongo.user = {"accessRights": ["reserved"]}
+    assert services.get_fav_count(RECORD_ID, "alice") == ({"favCount": 3}, 200)
 
 
 def test_favcount_of_a_missing_record_is_404(mongo):
-    _payload, status = services.get_fav_count(RECORD_ID)
+    _payload, status = services.get_fav_count(RECORD_ID, "alice")
     assert status == 404
 
 
@@ -709,3 +735,71 @@ def test_stripping_server_paths_does_not_mutate_the_stored_document():
     strip_server_paths(original)
 
     assert original["fileProcessing"]["metadata"] == {"SourceFile": "/srv/x.jpg"}
+
+
+# ---------------------------------------------------------------------------
+# What the rule needs is read
+# ---------------------------------------------------------------------------
+
+
+def _projected(monkeypatch, mongo):
+    """Make the fake honour projections, as the database does."""
+    original = mongo.get_record
+
+    def projecting(collection, filters=None, fields=None):
+        row = original(collection, filters, fields)
+        if collection != "records" or row is None or not fields:
+            return row
+        return {key: value for key, value in row.items() if key == "_id" or key in fields}
+
+    monkeypatch.setattr(mongo, "get_record", projecting)
+
+
+def test_a_staged_upload_is_visible_only_to_whoever_made_it(mongo, monkeypatch):
+    _projected(monkeypatch, mongo)
+    mongo.user = {"accessRights": []}
+    mongo.records[RECORD_ID] = record(temporary=True, status="temporary", createdBy="bob")
+
+    assert services.load_visible(RECORD_ID, "alice")[1][1] == services.ROLE_FAILURE_STATUS
+    payload, status = services.get_by_id(RECORD_ID, "bob")
+    assert status == 200
+    assert not {"temporary", "createdBy", "updatedBy", "filepath"} & set(payload)
+
+
+def test_a_retired_record_needs_the_recycle_bin_permission(mongo, monkeypatch):
+    """Nothing it was filed under is left to say who may see it."""
+    _projected(monkeypatch, mongo)
+    mongo.user = {"accessRights": []}
+    mongo.records[RECORD_ID] = record(status="deleted")
+    held = set()
+    monkeypatch.setattr(
+        "archihub.api.users.services.has_permission", lambda user, point: point in held
+    )
+
+    assert services.load_visible(RECORD_ID, "alice")[1][1] == services.ROLE_FAILURE_STATUS
+    held.add("resources.see_deleted")
+    assert services.load_visible(RECORD_ID, "alice")[1] is None
+
+
+def test_a_filter_the_database_refuses_is_a_400(mongo, monkeypatch):
+    from pymongo.errors import OperationFailure
+
+    def refuse(*args, **kwargs):
+        raise OperationFailure("unknown operator: $nope")
+
+    monkeypatch.setattr(mongo, "get_all_records", refuse)
+
+    payload, status = services.get_by_filters({"filters": {"a": {"$nope": 1}}}, "root")
+
+    assert status == 400
+    assert "$nope" not in payload["msg"]
+
+
+@pytest.mark.parametrize("body", [{"displayName": {"a": 1}}, {"accessRights": {"$ne": 1}},
+                                  {"accessRights": "unknown"}])
+def test_a_malformed_update_is_a_400(mongo, monkeypatch, body):
+    monkeypatch.setattr("archihub.core.roles.get_access_rights", lambda: {"options": []})
+    mongo.records[RECORD_ID] = record()
+
+    assert services.update_record_by_id(RECORD_ID, "alice", body)[1] == 400
+    assert mongo.updates == []

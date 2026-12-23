@@ -426,7 +426,7 @@ def test_a_public_gallery_only_returns_records_the_public_rule_admits(gallery, m
     from archihub.api.records import access
 
     monkeypatch.setattr(
-        access, "is_public", lambda record: str(record["_id"]) != IMAGE_A
+        access, "is_public", lambda record, **kwargs: str(record["_id"]) != IMAGE_A
     )
 
     result = viewers.gallery_images(gallery, [0, 1], "small", public=True)
@@ -652,3 +652,46 @@ def test_an_image_page_index_is_still_validated(mongo, web_root):
 
     # ...and the only valid index still works.
     assert len(viewers.page_images(record, [0], "small")) == 1
+
+
+# ---------------------------------------------------------------------------
+# Malformed requests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("size", [["small"], {"a": 1}, 3, None, "../small"])
+def test_a_size_that_is_not_a_known_name_is_refused(size):
+    gallery = {"filesObj": [{"id": IMAGE_A, "order": 0}]}
+    document = {"processing": {"fileProcessing": {"type": "document", "path": "p"}}}
+
+    for call in (
+        lambda: viewers.gallery_images(gallery, [0], size),
+        lambda: viewers.page_images(document, [0], size),
+        lambda: viewers.page_images({"processing": {"fileProcessing": {"type": "image", "path": "p"}}}, [0], size),
+    ):
+        with pytest.raises(viewers.ViewerError) as refused:
+            call()
+        assert refused.value.status_code == 400
+
+
+@pytest.mark.parametrize("payload", ["xml", ["xml"], 3])
+def test_a_malformed_deep_zoom_payload_is_refused(payload):
+    with pytest.raises(viewers.ViewerError) as refused:
+        viewers.dzi_data({"filesObj": []}, [0], payload)
+
+    assert refused.value.status_code == 400
+
+
+@pytest.mark.parametrize("slug", [["ocr"], {"a": 1}, None])
+def test_a_malformed_processing_name_is_not_found(slug):
+    record = {"processing": {"fileProcessing": {"type": "document", "path": "p"}}}
+
+    with pytest.raises(viewers.ViewerError) as refused:
+        viewers.blocks_for_page(record, 1, slug, "blocks")
+
+    assert refused.value.status_code == 404
+
+
+def test_a_page_number_beyond_any_integer_is_refused():
+    with pytest.raises(viewers.ViewerError):
+        viewers._validate_index(float("inf"), 3)

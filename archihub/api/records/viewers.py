@@ -100,12 +100,20 @@ def _web_root():
     return get_settings().web_files_path
 
 
+def _suffix_of(size) -> str:
+    """The derivative suffix a gallery size names; anything else is refused."""
+    suffix = GALLERY_SUFFIXES.get(size) if isinstance(size, str) else None
+    if suffix is None:
+        raise ViewerError(_('Unknown size "{size}"', size=str(size)[:40]), 400)
+    return suffix
+
+
 def _page_directory(stored_path: str, size: str):
     """The directory holding a document's page renderings at ``size``.
 
     ``size`` indexes ``PAGE_DIRECTORIES``; it is never concatenated into a path.
     """
-    directory = PAGE_DIRECTORIES.get(size)
+    directory = PAGE_DIRECTORIES.get(size) if isinstance(size, str) else None
     if directory is None:
         raise ViewerError(
             _('Unknown size "{size}"', size=str(size)[:40]),
@@ -138,7 +146,7 @@ def _validate_index(value, count: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         try:
             value = int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ViewerError(_("Invalid page number"), 400) from None
 
     if value < 0:
@@ -260,9 +268,7 @@ def _gallery_page(stored_path: str, size: str) -> dict:
     the caller's string never reaches the filesystem - the reader asks for
     ``big``, which processing wrote as ``_large.jpg``.
     """
-    suffix = GALLERY_SUFFIXES.get(size)
-    if suffix is None:
-        raise ViewerError(_('Unknown size "{size}"', size=str(size)[:40]), 400)
+    suffix = _suffix_of(size)
 
     path = filestore.resolve_within(_web_root(), stored_path + suffix)
     if not path.is_file():
@@ -294,29 +300,27 @@ def gallery_records(
     (``access.is_public`` for an anonymous caller, ``access.may_view_record``
     otherwise) before position, count or content ever depends on it.
     """
-    files = [f for f in (resource.get("filesObj") or []) if isinstance(f, dict) and f.get("id")]
+    from archihub.api.resources.files import ordered_file_entries
+
+    files = ordered_file_entries(resource)
     if not files:
         return []
 
-    order_of = {str(f["id"]): f.get("order", 0) for f in files}
+    order_of = {str(f["id"]): f["order"] for f in files}
     object_ids = [oid for oid in (_object_id(f["id"]) for f in files) if oid is not None]
 
     records = list(
         _mongo().get_all_records(
             "records",
             {"_id": {"$in": object_ids}, "processing.fileProcessing.type": "image"},
-            fields={"processing": 1, "accessRights": 1, "parent": 1},
+            fields={"processing.fileProcessing": 1, **access.RULE_FIELDS},
         )
     )
     records.sort(key=lambda record: order_of.get(str(record["_id"]), float("inf")))
 
     if public:
-        records = [record for record in records if access.is_public(record)]
-    else:
-        records = [
-            record for record in records if access.may_view_record(user, record, is_admin)
-        ]
-    return records
+        return access.public_records(records)
+    return access.visible_records(user, records, is_admin)
 
 
 def _object_id(value):
@@ -346,9 +350,7 @@ def gallery_images(
     if not isinstance(pages, list) or not pages:
         return []
 
-    suffix = GALLERY_SUFFIXES.get(size)
-    if suffix is None:
-        raise ViewerError(_('Unknown size "{size}"', size=str(size)[:40]), 400)
+    suffix = _suffix_of(size)
 
     records = gallery_records(resource, user=user, is_admin=is_admin, public=public)
     offset = _validate_offset(pages[0])
@@ -374,7 +376,7 @@ def _validate_offset(value) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         try:
             value = int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ViewerError(_("Invalid page number"), 400) from None
     if value < 0:
         raise ViewerError(_("Invalid page number"), 400)
@@ -403,12 +405,14 @@ def dzi_data(
     in this module where client numbers reach the filesystem.
     """
     index = _validate_offset(pages[0]) if isinstance(pages, list) and pages else 0
-    kind = (payload or {}).get("type", "xml")
+    if not isinstance(payload, dict):
+        raise ViewerError(_("Invalid dzi_payload type, expected xml or tile"), 400)
+    kind = payload.get("type", "xml")
 
     records = [
         record
         for record in gallery_records(resource, user=user, is_admin=is_admin, public=public)
-        if (record.get("processing") or {}).get("fileProcessing", {}).get("dzi")
+        if ((record.get("processing") or {}).get("fileProcessing") or {}).get("dzi")
     ]
     if index >= len(records):
         raise ViewerError(_("Image index out of range"), 404)
@@ -454,7 +458,7 @@ def _tile_number(value) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         try:
             value = int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ViewerError(_("level, col, and row must be integers"), 400) from None
     if value < 0:
         raise ViewerError(_("level, col, and row must be integers"), 400)
@@ -480,12 +484,12 @@ def blocks_for_page(record: dict, page, slug: str, block: str) -> dict | list:
     kind = entry.get("type")
     processing = record.get("processing") or {}
 
-    if slug not in processing:
+    if not isinstance(slug, str) or not isinstance(processing.get(slug), dict):
         raise ViewerError(_("Record has not been processed with {slug}", slug=slug), 404)
 
     if kind == "image":
-        result = processing[slug].get("result") or {}
-        if "blocks" not in result:
+        result = processing[slug].get("result")
+        if not isinstance(result, dict) or "blocks" not in result:
             raise ViewerError(_("Record does not have blocks"), 400)
         return result["blocks"]
 
@@ -518,7 +522,7 @@ def _one_indexed(page) -> int:
     if isinstance(page, bool) or not isinstance(page, int):
         try:
             page = int(page)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ViewerError(_("Invalid page number"), 400) from None
     return page - 1
 

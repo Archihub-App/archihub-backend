@@ -251,12 +251,14 @@ def delete_block(
 
 @router.get(
     "/favcount/{record_id}",
-    dependencies=[Depends(get_current_user)],
     responses={200: {"description": "How many users have favourited this file"}, **_RESPONSES},
 )
-def favcount(record_id: str) -> JSONResponse:
+def favcount(
+    record_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+) -> JSONResponse:
     """Declared before ``/{record_id}`` so the literal segment wins the match."""
-    return _respond(services.get_fav_count(record_id))
+    return _respond(services.get_fav_count(record_id, current_user.username))
 
 
 @router.get(

@@ -87,7 +87,7 @@ def _load(record_id: str) -> dict:
         raise BlockError(_("Record does not exist"), 404) from None
 
     record = _mongo().get_record(
-        COLLECTION, {"_id": object_id}, fields={"processing": 1, "accessRights": 1, "parent": 1}
+        COLLECTION, {"_id": object_id}, fields={"processing": 1, **access.RULE_FIELDS}
     )
     if not record:
         raise BlockError(_("Record does not exist"), 404)
@@ -131,7 +131,7 @@ def _index(value) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         try:
             value = int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise BlockError(_("Invalid page number"), 400) from None
     return value
 
@@ -228,9 +228,9 @@ def _prepare(user: str, body: dict) -> tuple[dict, str]:
 
     record_id = body.get("id_doc")
     slug = body.get("slug")
-    if not record_id:
+    if not record_id or not isinstance(record_id, str):
         raise BlockError(_("id_doc is missing"), 400)
-    if not slug:
+    if not slug or not isinstance(slug, str):
         raise BlockError(_("slug is missing"), 400)
 
     record = _load(record_id)
@@ -254,7 +254,7 @@ def _block_index(value, count: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         try:
             value = int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise BlockError(_("Invalid block index"), 400) from None
     if value < 0 or value >= count:
         raise BlockError(_("Invalid block index"), 400)

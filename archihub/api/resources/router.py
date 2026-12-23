@@ -285,21 +285,21 @@ def _slugs_for_post_type(post_type: str) -> list[str] | None:
 
 @router.get(
     "/favcount/{resource_id}",
-    # The identity is not used, only required - so the dependency is declared on
-    # the route rather than taken as an unread parameter.
-    dependencies=[Depends(get_current_user)],
     responses={
         200: {"description": "How many users have favourited this resource"},
         404: {"description": "No such resource"},
         **_RESPONSES,
     },
 )
-def favcount(resource_id: str) -> JSONResponse:
+def favcount(
+    resource_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+) -> JSONResponse:
     """The favourite count of a resource.
 
     Declared before ``/{resource_id}`` so the literal segment wins the match.
     """
-    return _respond(services.get_fav_count(resource_id))
+    return _respond(services.get_fav_count(resource_id, current_user.username))
 
 
 @router.post(
@@ -555,7 +555,7 @@ def get_images(
     if error is not None:
         return _respond(error)
 
-    return _respond(files.count_images(resource))
+    return _respond(files.count_images(resource, current_user.username))
 
 
 @router.get(

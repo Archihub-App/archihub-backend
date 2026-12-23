@@ -14,6 +14,7 @@ import datetime
 import logging
 
 from bson.objectid import ObjectId
+from pymongo.errors import OperationFailure
 
 from archihub.api.records import access
 from archihub.core.i18n import gettext as _
@@ -32,9 +33,13 @@ MSG_UNAUTHORIZED = "You do not have permission to view this record"
 #: callers - it is where the file lives on the server's disk and has no business
 #: reaching a browser.
 DETAIL_FIELDS = {
-    "parent": 1, "parents": 1, "accessRights": 1, "hash": 1, "processing": 1,
-    "name": 1, "displayName": 1, "size": 1, "filepath": 1, "mime": 1, "status": 1,
+    **access.RULE_FIELDS,
+    "parents": 1, "hash": 1, "processing": 1,
+    "name": 1, "displayName": 1, "size": 1, "filepath": 1, "mime": 1,
 }
+
+#: Read to decide visibility, and not part of the detail view.
+INTERNAL_FIELDS = ("parents", "temporary", "createdBy", "updatedBy")
 
 #: EXIF names worth surfacing, WITHOUT their group prefix. ExifTool writes every
 #: key as ``<group>:<name>`` - ``EXIF:Make``, ``File:ImageWidth``,
@@ -162,7 +167,8 @@ def get_by_id(record_id: str, user: str | None, full_fields: bool = False) -> tu
         record.pop("filepath", None)
 
     record["parent"] = _describe_parents(record.get("parent") or [])
-    record.pop("parents", None)
+    for field in INTERNAL_FIELDS:
+        record.pop(field, None)
 
     # Opening a file is audited for a signed-in caller only; the public route
     # does not come through here.
@@ -330,10 +336,16 @@ def get_by_filters(body: dict, user: str) -> tuple[list | dict, int]:
     if page is None:
         return {"msg": _('"{field}" must be a number', field="page")}, 400
     mongo = _mongo()
-    records = list(
-        mongo.get_all_records(COLLECTION, filters, limit=PAGE_SIZE, skip=page * PAGE_SIZE)
-    )
-    total = mongo.count(COLLECTION, filters)
+    try:
+        records = list(
+            mongo.get_all_records(COLLECTION, filters, limit=PAGE_SIZE, skip=page * PAGE_SIZE)
+        )
+        total = mongo.count(COLLECTION, filters)
+    except OperationFailure:
+        # The filter is the caller's own; one the database cannot run is theirs
+        # to correct.
+        logger.info("Refused an unusable record filter", exc_info=True)
+        return {"msg": _("The filter is not valid")}, 400
 
     for record in records:
         record["id"] = str(record.pop("_id"))
@@ -361,31 +373,16 @@ def get_by_gallery_index(body: dict, user: str) -> tuple[dict, int]:
     if isinstance(index, bool) or not isinstance(index, int) or index < 0:
         return {"msg": _("index is missing")}, 400
 
-    object_id = _to_object_id(resource_id)
-    resource = (
-        _mongo().get_record("resources", {"_id": object_id}, fields={"filesObj": 1})
-        if object_id is not None
-        else None
-    )
-    if not resource:
-        return {"msg": _("Resource does not exist")}, 404
+    from archihub.api.records.viewers import gallery_records
+    from archihub.api.resources.services import load_visible as load_resource
+    from archihub.api.users.services import has_role
 
-    files = [f for f in (resource.get("filesObj") or []) if isinstance(f, dict) and f.get("id")]
-    order_of = {f["id"]: f.get("order", 0) for f in files}
+    resource, error = load_resource(resource_id, user, fields={"filesObj": 1})
+    if error is not None:
+        return error
 
-    object_ids = [oid for oid in (_to_object_id(f["id"]) for f in files) if oid is not None]
-    images = list(
-        _mongo().get_all_records(
-            COLLECTION,
-            {"_id": {"$in": object_ids}, "processing.fileProcessing.type": "image"},
-            fields={"_id": 1},
-        )
-    )
-
-    # The order map is keyed by string ids, so the record's ObjectId is
-    # stringified for the lookup; the gallery comes back in the curator's order.
-    images.sort(key=lambda image: order_of.get(str(image["_id"]), float("inf")))
-
+    # The same list, in the same order, the gallery's page images come from.
+    images = gallery_records(resource, user=user, is_admin=has_role(user, "admin"))
     if index >= len(images):
         return {"msg": _(MSG_NOT_FOUND)}, 404
 
@@ -451,15 +448,15 @@ def get_processing_metadata(record: dict, slug: str) -> tuple[dict, int]:
 # ---------------------------------------------------------------------------
 
 
-def get_fav_count(record_id: str) -> tuple[dict, int]:
-    object_id = _to_object_id(record_id)
-    if object_id is None:
-        return {"msg": _(MSG_NOT_FOUND)}, 404
+def get_fav_count(record_id: str, user: str | None) -> tuple[dict, int]:
+    """How many users have favourited a record the caller may see."""
+    _visible, error = load_visible(record_id, user)
+    if error is not None:
+        return error
 
-    record = _mongo().get_record(COLLECTION, {"_id": object_id}, fields={"favCount": 1})
-    if not record:
-        return {"msg": _(MSG_NOT_FOUND)}, 404
-
+    record = _mongo().get_record(
+        COLLECTION, {"_id": _to_object_id(record_id)}, fields={"favCount": 1}
+    ) or {}
     return {"favCount": record.get("favCount") or 0}, 200
 
 
@@ -483,8 +480,14 @@ def update_record_by_id(record_id: str, user: str | None, body: dict) -> tuple[d
         return {"msg": _(MSG_NOT_FOUND)}, 404
 
     update = {field: body[field] for field in UPDATABLE_FIELDS if field in body}
-    if "accessRights" in update and update["accessRights"] == "public":
-        update["accessRights"] = None
+    if not isinstance(update.get("displayName") or "", str):
+        return {"msg": _('"{field}" must be a text value', field="displayName")}, 400
+    if "accessRights" in update:
+        from archihub.api.resources.validation import validate_access_rights
+
+        _checked, invalid = validate_access_rights(update)
+        if invalid:
+            return {"msg": invalid}, 400
 
     if not update:
         return {"msg": _("Nothing to update")}, 400
