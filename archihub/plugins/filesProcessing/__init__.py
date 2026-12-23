@@ -44,9 +44,9 @@ from archihub.plugins.framework import interop
 from archihub.plugins.framework.base import (
     ArchiPlugin,
     BrokerUnavailable,
-    object_ids,
     queue,
     require_roles,
+    resource_filters,
 )
 
 logger = logging.getLogger(__name__)
@@ -258,6 +258,10 @@ class FilesProcessing(ArchiPlugin):
                 # lets a body missing its content type reach the task, where the
                 # failure surfaces as a worker traceback instead of a 400.
                 return json_response({"msg": error}, 400)
+            try:
+                resource_filters(body)
+            except ValueError as exc:
+                return json_response({"msg": str(exc)}, 400)
 
             try:
                 queue(
@@ -428,7 +432,7 @@ def automatic_task(type_config: dict, body: dict) -> str:
 @shared_task(ignore_result=False, name=TASK_BULK)
 def bulk_task(body: dict, user: str) -> str:
     """Process every unprocessed file under a selection of resources."""
-    filters = _resource_filters(body)
+    filters = resource_filters(body)
     overwrite = bool(body.get("overwrite"))
 
     total = _mongo().count("resources", filters)
@@ -559,29 +563,6 @@ def _resource_pages(filters: dict):
         if len(page) < PAGE_SIZE:
             return
         last_id = page[-1]["_id"]
-
-
-def _resource_filters(body: dict) -> dict:
-    """Which resources a bulk run covers."""
-    post_type = body.get("post_type")
-    if not post_type:
-        raise ValueError(_("No content type was specified"))
-
-    filters: dict = {"post_type": {"$in": post_type} if isinstance(post_type, list) else post_type}
-
-    resources = body.get("resources") or []
-    parent = body.get("parent")
-
-    if parent and not resources:
-        return {
-            "$or": [
-                {"parents.id": parent, "post_type": filters["post_type"]},
-                {"_id": object_ids([parent], "parent")[0]},
-            ]
-        }
-    if resources:
-        return {"_id": {"$in": object_ids(resources, "resources")}, **filters}
-    return filters
 
 
 def _progress(status: str, percent: float) -> None:

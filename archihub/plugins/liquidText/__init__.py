@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import uuid
 
 from celery import shared_task
 from fastapi import Body, Depends
@@ -35,6 +37,7 @@ from archihub.plugins.framework.base import (
     object_ids,
     queue,
     require_roles,
+    resource_filters,
     task_result_file,
 )
 
@@ -69,6 +72,14 @@ class LiquidText(ArchiPlugin):
             current_user: CurrentUser = Depends(require_roles("admin", "processing")),
         ) -> JSONResponse:
             """Queue generation of liquid text for a set of records."""
+            try:
+                if body.get("records"):
+                    object_ids(body["records"], "records")
+                else:
+                    resource_filters(body)
+            except ValueError as exc:
+                return json_response({"msg": str(exc)}, 400)
+
             try:
                 queue(
                     generate_task,
@@ -127,7 +138,7 @@ class LiquidText(ArchiPlugin):
         def file_download(
             task_id: str,
             current_user: CurrentUser = Depends(
-                require_roles("admin", "processing", "editor")
+                require_roles("admin", "processing", "editor", "transcriber")
             ),
         ):
             """Download a completed export."""
@@ -306,7 +317,7 @@ def download_task(body: dict, user: str) -> str:
 
     if fmt == "txt":
         destination = directory / f"{stem}.txt"
-        destination.write_text(text, encoding="utf-8")
+        destination.write_text(plain_text(text), encoding="utf-8")
     elif fmt == "doc":
         destination = directory / f"{stem}.docx"
         write_docx(text, title, destination)
@@ -323,7 +334,8 @@ def _export_pdf(text: str, title: str, stem: str, directory, settings):
     from archihub.core import files as filestore
     from archihub.plugins.framework import interop
 
-    scratch = filestore.resolve_within(settings.temporal_files_path, f"{stem}.docx")
+    # Its own name: two people may be exporting the same record.
+    scratch = filestore.resolve_within(settings.temporal_files_path, f"{uuid.uuid4()}.docx")
     Path(scratch).parent.mkdir(parents=True, exist_ok=True)
     write_docx(text, title, scratch)
 
@@ -339,40 +351,83 @@ def _export_pdf(text: str, title: str, stem: str, directory, settings):
     return destination
 
 
+#: Tags that start a paragraph of their own.
+_BLOCK_TAGS = frozenset(
+    {"p", "div", "li", "blockquote", "pre", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6"}
+)
+
+#: The inline emphasis that is carried over, and the run attribute it sets.
+_EMPHASIS = {"b": "bold", "strong": "bold", "i": "italic", "em": "italic", "u": "underline"}
+
+#: Characters an XML document, which a Word file is, cannot hold.
+_UNWRITABLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _paragraphs(html: str) -> list[tuple[int, list[tuple[str, frozenset]]]]:
+    """The stored fragment as ``(heading level or 0, [(text, emphasis)])``.
+
+    Every piece of text is in some paragraph: a transcript nobody has edited yet
+    is plain text with no tags at all, and each of its lines is one.
+    """
+    from bs4 import BeautifulSoup
+    from bs4.element import NavigableString, PreformattedString, Tag
+
+    paragraphs: list[tuple[int, list[tuple[str, frozenset]]]] = [(0, [])]
+
+    def visit(node, emphasis: frozenset, in_block: bool) -> None:
+        for child in node.children:
+            if isinstance(child, PreformattedString):
+                continue  # a comment or a declaration, not text
+            if isinstance(child, NavigableString):
+                lines = [str(child)] if in_block else str(child).split("\n")
+                for index, line in enumerate(lines):
+                    if index:
+                        paragraphs.append((0, []))
+                    if line:
+                        paragraphs[-1][1].append((line, emphasis))
+            elif not isinstance(child, Tag) or child.name in ("script", "style"):
+                continue
+            elif child.name == "br":
+                paragraphs[-1][1].append(("\n", emphasis))
+            elif child.name in _BLOCK_TAGS:
+                level = int(child.name[1]) if re.fullmatch(r"h[1-6]", child.name) else 0
+                paragraphs.append((level, []))
+                visit(child, emphasis, True)
+                paragraphs.append((0, []))
+            else:
+                held = _EMPHASIS.get(child.name)
+                visit(child, emphasis | {held} if held else emphasis, in_block)
+
+    visit(BeautifulSoup(_UNWRITABLE.sub("", html), "html.parser"), frozenset(), False)
+    return [
+        (level, runs) for level, runs in paragraphs if "".join(text for text, _set in runs).strip()
+    ]
+
+
+def plain_text(html: str) -> str:
+    """The stored fragment as text, one paragraph per line."""
+    return "\n".join(
+        "".join(text for text, _set in runs) for _level, runs in _paragraphs(html)
+    ) + "\n"
+
+
 def write_docx(html: str, title: str, path) -> None:
     """Render the stored HTML fragment into a Word document.
 
     Only the inline emphasis the editor can produce is carried over; anything
     else becomes plain text.
     """
-    import re
-
-    from bs4 import BeautifulSoup
     from docx import Document
 
     document = Document()
-    document.add_heading(title, 0)
+    document.add_heading(_UNWRITABLE.sub("", title), 0)
 
-    soup = BeautifulSoup(html, "html.parser")
-
-    for tag in soup.find_all(["p", "h1", "h2", "h3", "h4", "h5", "h6"]):
-        if tag.name == "p":
-            container = document.add_paragraph()
-        elif re.fullmatch(r"h[1-6]", tag.name):
-            container = document.add_heading(level=int(tag.name[1]))
-        else:
-            continue
-
-        for node in tag.contents:
-            name = getattr(node, "name", None)
-            if name in ("b", "strong"):
-                container.add_run(node.get_text()).bold = True
-            elif name in ("i", "em"):
-                container.add_run(node.get_text()).italic = True
-            elif name == "u":
-                container.add_run(node.get_text()).underline = True
-            elif name is None:
-                container.add_run(str(node))
+    for level, runs in _paragraphs(html):
+        container = document.add_heading(level=level) if level else document.add_paragraph()
+        for text, emphasis in runs:
+            run = container.add_run(text)
+            for attribute in emphasis:
+                setattr(run, attribute, True)
 
     document.save(str(path))
 
@@ -398,25 +453,7 @@ def _record_filters(body: dict) -> dict:
     if body.get("records"):
         return {"_id": {"$in": object_ids(body["records"], "records")}}
 
-    post_type = body.get("post_type")
-    if not post_type:
-        raise ValueError(_("No content type was specified"))
-
-    filters: dict = {"post_type": {"$in": post_type} if isinstance(post_type, list) else post_type}
-
-    resources = body.get("resources") or []
-    parent = body.get("parent")
-
-    if parent and not resources:
-        filters = {
-            "$or": [
-                {"parents.id": parent, "post_type": filters["post_type"]},
-                {"_id": object_ids([parent], "parent")[0]},
-            ]
-        }
-    elif resources:
-        filters = {"_id": {"$in": object_ids(resources, "resources")}, **filters}
-
+    filters = resource_filters(body)
     matched = list(_mongo().get_all_records("resources", filters, fields={"_id": 1}))
     return {"parent.id": {"$in": [str(row["_id"]) for row in matched]}}
 

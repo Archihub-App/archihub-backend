@@ -3,7 +3,11 @@ its stored settings."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+
+from archihub.plugins.filesProcessing import media
 
 
 def build(slug: str):
@@ -114,8 +118,6 @@ def test_resources_are_reindexed_once_their_files_are_processed(processing_run):
 def test_only_resources_with_a_processed_file_are_reindexed(processing_run):
     from bson.objectid import ObjectId
 
-    from archihub.plugins.filesProcessing import media
-
     done, skipped, failed = str(ObjectId()), str(ObjectId()), str(ObjectId())
     processing_run.outcome = {"r2": False, "r3": media.ProcessingFailed("no")}
 
@@ -156,8 +158,6 @@ def test_a_raw_image_is_derived_from_decoded_sensor_data(tmp_path, monkeypatch):
 
     np = pytest.importorskip("numpy")
     pyvips = pytest.importorskip("pyvips")
-    from archihub.plugins.filesProcessing import media
-
     # Portrait pixels, as LibRaw returns them once the orientation is applied.
     pixels = np.full((60, 40, 3), 128, dtype=np.uint8)
 
@@ -208,8 +208,6 @@ def test_ffmpeg_runs_bounded_by_a_timeout(monkeypatch):
     import subprocess
     from types import SimpleNamespace
 
-    from archihub.plugins.filesProcessing import media
-
     seen = {}
 
     def fake_run(command, **kwargs):
@@ -236,8 +234,6 @@ def test_a_failed_ffmpeg_does_not_carry_its_output_in_the_error(monkeypatch):
     from types import SimpleNamespace
 
 
-    from archihub.plugins.filesProcessing import media
-
     monkeypatch.setattr(
         subprocess, "run",
         lambda command, **kw: SimpleNamespace(returncode=1, stderr=b"/srv/secret/path"),
@@ -253,3 +249,116 @@ def test_a_failed_ffmpeg_does_not_carry_its_output_in_the_error(monkeypatch):
     with pytest.raises(RuntimeError) as exc:
         media._run_ffmpeg(Stream())
     assert "/srv/secret" not in str(exc.value)
+
+
+# ---------------------------------------------------------------------------
+# Documents and tables
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def libreoffice(monkeypatch):
+    """A LibreOffice that writes what it is asked for, and the commands it got."""
+    from types import SimpleNamespace
+
+    commands = []
+
+    def run(command, **_):
+        commands.append(command)
+        outdir = Path(command[command.index("--outdir") + 1])
+        target = command[command.index("--convert-to") + 1]
+        if target == "xlsx":
+            import pandas as pd
+
+            pd.DataFrame([{"a": 1}]).to_excel(outdir / f"{Path(command[-1]).stem}.xlsx", index=False)
+        else:
+            (outdir / f"{Path(command[-1]).stem}.{target}").write_bytes(b"%PDF")
+        return SimpleNamespace(returncode=0, stderr=b"")
+
+    monkeypatch.setattr(media.subprocess, "run", run)
+    return commands
+
+
+def test_a_conversion_leaves_the_archive_alone_and_has_its_own_profile(tmp_path, libreoffice):
+    originals, output = tmp_path / "originals", tmp_path / "out"
+    originals.mkdir()
+    source = originals / "a.docx"
+    source.write_bytes(b"x")
+
+    for name in ("1.pdf", "2.pdf"):
+        media.convert_to_pdf(source, output / name)
+
+    assert [path.name for path in originals.iterdir()] == ["a.docx"]
+    assert sorted(path.name for path in output.iterdir()) == ["1.pdf", "2.pdf"]
+    profiles = [arg for command in libreoffice for arg in command if "UserInstallation" in arg]
+    assert len(set(profiles)) == 2
+
+
+def test_the_intermediate_pdf_of_a_document_is_removed(tmp_path, libreoffice, monkeypatch):
+    source = tmp_path / "a.docx"
+    source.write_bytes(b"x")
+    seen = []
+    monkeypatch.setattr(media, "pdf_pages", lambda pdf, root: seen.append(pdf.is_file()) or True)
+
+    media.document(source, tmp_path / "scratch", tmp_path / "web")
+    assert seen == [True] and not (tmp_path / "scratch.pdf").exists()
+
+
+def test_the_pages_are_those_of_this_version_of_the_document(tmp_path, monkeypatch):
+    import pdf2image
+    from PIL import Image
+
+    big = tmp_path / "web" / "big"
+    small = tmp_path / "web" / "small"
+    small.mkdir(parents=True)
+    big.mkdir()
+    for directory in (big, small):
+        (directory / "page_0001-09.jpg").write_bytes(b"old")
+
+    def convert(source, *, output_folder, paths_only, timeout, **_):
+        assert paths_only and timeout
+        path = Path(output_folder) / "page_0001-1.jpg"
+        Image.new("RGB", (400, 300)).save(path)
+        return [str(path)]
+
+    monkeypatch.setattr(pdf2image, "convert_from_path", convert)
+    media.pdf_pages(tmp_path / "a.pdf", tmp_path)
+
+    for directory in (big, small):
+        assert [path.name for path in directory.iterdir()] == ["page_0001-1.jpg"]
+    with Image.open(small / "page_0001-1.jpg") as thumbnail:
+        assert max(thumbnail.size) == 100
+
+
+@pytest.mark.parametrize(
+    "name,content",
+    [
+        ("a.csv", "año,lugar\n1950,Bogotá\n".encode()),
+        ("a.csv", "año,lugar\n1950,Bogotá\n".encode("cp1252")),
+        ("a.csv", "año;lugar\n1950;Bogotá\n".encode("utf-8-sig")),
+        ("a.tsv", "año\tlugar\n1950\tBogotá\n".encode()),
+    ],
+)
+def test_a_table_is_read_whatever_program_wrote_it(tmp_path, name, content):
+    source = tmp_path / name
+    source.write_bytes(content)
+    media.tabular(source, tmp_path / "out", spreadsheet=False)
+
+    for output in ("out.csv", "out_min.csv"):
+        assert (tmp_path / output).read_text(encoding="utf-8").split() == ["año,lugar", "1950,Bogotá"]
+
+
+def test_a_single_column_is_not_split_at_a_letter_or_a_space(tmp_path):
+    source = tmp_path / "a.csv"
+    source.write_text("nota\n" + "una; dos\n" * 40)
+    media.tabular(source, tmp_path / "out", spreadsheet=False)
+    assert (tmp_path / "out_min.csv").read_text().splitlines()[1] == "una; dos"
+
+
+@pytest.mark.parametrize("name", ["a.xls", "a.ods"])
+def test_an_older_spreadsheet_is_converted_before_it_is_read(tmp_path, libreoffice, name):
+    source = tmp_path / name
+    source.write_bytes(b"x")
+    media.tabular(source, tmp_path / "out", spreadsheet=True)
+    assert (tmp_path / "out.csv").read_text().split() == ["a", "1"]
+    assert not (tmp_path / "out_converted.xlsx").exists()

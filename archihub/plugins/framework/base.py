@@ -444,6 +444,9 @@ def object_ids(values: Iterable[Any], field: str) -> list:
     from bson.errors import InvalidId
     from bson.objectid import ObjectId
 
+    if not isinstance(values or [], (list, tuple, set)):
+        raise ValueError(_("Invalid identifier in {field}", field=field))
+
     resolved = []
     for value in values or []:
         try:
@@ -451,6 +454,34 @@ def object_ids(values: Iterable[Any], field: str) -> list:
         except (InvalidId, TypeError):
             raise ValueError(_("Invalid identifier in {field}", field=field))
     return resolved
+
+
+def resource_filters(body: dict) -> dict:
+    """The resources a bulk selection covers, as a filter.
+
+    Either the ``resources`` it names, or a whole branch - ``parent``, sent as an
+    id or as the picker's ``{"id": ...}`` - or every resource of its content
+    types. Raises ``ValueError``, with a message for the user, on a selection
+    that cannot be read.
+    """
+    post_type = body.get("post_type")
+    slugs = [post_type] if isinstance(post_type, str) else post_type
+    if not slugs or not isinstance(slugs, list) or not all(isinstance(s, str) for s in slugs):
+        raise ValueError(_("No content type was specified"))
+    of_type = {"post_type": {"$in": slugs}}
+
+    resources = body.get("resources") or []
+    if resources:
+        return {"_id": {"$in": object_ids(resources, "resources")}, **of_type}
+
+    parent = body.get("parent")
+    if isinstance(parent, dict):
+        parent = parent.get("id")
+    if parent:
+        parent_id = object_ids([parent], "parent")[0]
+        return {"$or": [{"parents.id": str(parent_id), **of_type}, {"_id": parent_id}]}
+
+    return of_type
 
 
 def require_list(body: dict, key: str) -> Sequence:
@@ -469,6 +500,7 @@ __all__ = [
     "queue",
     "require_list",
     "require_roles",
+    "resource_filters",
     "task_result_file",
     "translate_display",
 ]

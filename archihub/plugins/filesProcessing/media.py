@@ -15,9 +15,11 @@ worker indefinitely.
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -29,6 +31,9 @@ class ProcessingFailed(RuntimeError):
 
 #: LibreOffice conversions are minutes on a large document and never hours.
 LIBREOFFICE_TIMEOUT = 900
+
+#: Rendering every page of one PDF.
+PDF_RENDER_TIMEOUT = 3600
 
 #: One ffmpeg transcode of an archival master. Long recordings take a while at
 #: the derivative sizes below, but not this long.
@@ -250,6 +255,7 @@ def pdf_pages(source: Path, output_root: Path) -> bool:
     The directory names are ``web/big`` and ``web/small``, which is the contract
     ``records/viewers.py``'s ``PAGE_DIRECTORIES`` allowlist reads.
     """
+    from PIL import Image
     from pdf2image import convert_from_path
 
     big = output_root / "web" / "big"
@@ -259,12 +265,25 @@ def pdf_pages(source: Path, output_root: Path) -> bool:
         big.mkdir(parents=True, exist_ok=True)
         small.mkdir(parents=True, exist_ok=True)
 
-        pages = convert_from_path(str(source), output_folder=str(big), fmt="jpg", output_file="page_")
+        # Paths, not images: an open image per page runs out of file
+        # descriptors on a long document.
+        pages = convert_from_path(
+            str(source), output_folder=str(big), fmt="jpg", output_file="page_",
+            paths_only=True, timeout=PDF_RENDER_TIMEOUT,
+        )
 
-        for page in pages:
-            page.thumbnail((100, 100))
-            stem = Path(page.filename).stem
-            page.save(str(small / f"{stem}.jpg"), "JPEG")
+        for path in pages:
+            with Image.open(path) as page:
+                page.thumbnail((100, 100))
+                page.save(str(small / f"{Path(path).stem}.jpg"), "JPEG")
+
+        # The viewer counts the files: a page left by a previous, longer version
+        # of the document would be shown as one of this one.
+        rendered = {Path(path).stem for path in pages}
+        for directory in (big, small):
+            for leftover in directory.glob("page_*.jpg"):
+                if leftover.stem not in rendered:
+                    leftover.unlink(missing_ok=True)
     except Exception as exc:
         raise ProcessingFailed(f"Could not render pages from {source.name}") from exc
 
@@ -309,51 +328,111 @@ def strip_active_content(path: Path) -> bool:
         return False
 
 
-def convert_to_pdf(source, destination) -> None:
-    """Convert a document to PDF with LibreOffice, into ``destination``.
+def _libreoffice(source: Path, target: str, destination: Path) -> None:
+    """Convert ``source`` to the ``target`` format, writing ``destination``.
 
-    The PDF is written to ``destination``, whatever directory the source is in.
+    Everything is done in a directory of its own: nothing is written beside the
+    archived file, and conversions running at once do not share the user profile
+    LibreOffice locks.
     """
-    source = Path(source)
-    destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
 
-    result = subprocess.run(
-        [
-            "libreoffice",
-            "--headless",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            str(source.parent),
-            str(source),
-        ],
-        capture_output=True,
-        timeout=LIBREOFFICE_TIMEOUT,
-        check=False,
-    )
-
-    produced = source.with_suffix(".pdf")
-    if result.returncode != 0 or not produced.is_file():
-        # stderr goes to the log, never to the caller: LibreOffice prints
-        # absolute paths and profile directories.
-        logger.error(
-            "LibreOffice failed on %s (exit %s): %s",
-            source.name,
-            result.returncode,
-            result.stderr.decode("utf-8", "replace")[:500],
+    with tempfile.TemporaryDirectory(prefix="convert_", dir=destination.parent) as scratch:
+        result = subprocess.run(
+            [
+                "libreoffice",
+                f"-env:UserInstallation={(Path(scratch) / 'profile').as_uri()}",
+                "--headless",
+                "--convert-to",
+                target,
+                "--outdir",
+                scratch,
+                str(source),
+            ],
+            capture_output=True,
+            timeout=LIBREOFFICE_TIMEOUT,
+            check=False,
         )
-        raise ProcessingFailed(f"Could not convert {source.name} to PDF")
 
-    if produced != destination:
+        produced = Path(scratch) / f"{source.stem}.{target}"
+        if result.returncode != 0 or not produced.is_file():
+            # stderr goes to the log, never to the caller: LibreOffice prints
+            # absolute paths and profile directories.
+            logger.error(
+                "LibreOffice failed on %s (exit %s): %s",
+                source.name,
+                result.returncode,
+                result.stderr.decode("utf-8", "replace")[:500],
+            )
+            raise ProcessingFailed(f"Could not convert {source.name} to {target.upper()}")
+
         os.replace(produced, destination)
+
+
+def convert_to_pdf(source, destination) -> None:
+    """Convert a document to PDF with LibreOffice, into ``destination``."""
+    _libreoffice(Path(source), "pdf", Path(destination).resolve())
 
 
 def document(source: Path, scratch_stem: Path, output_root: Path) -> bool:
     """A Word or text document: convert to PDF, then render its pages."""
     pdf = Path(f"{scratch_stem}.pdf")
-    convert_to_pdf(source, pdf)
-    return pdf_pages(pdf, output_root)
+    try:
+        convert_to_pdf(source, pdf)
+        return pdf_pages(pdf, output_root)
+    finally:
+        pdf.unlink(missing_ok=True)
+
+
+def _read_csv(source: Path):
+    """``(frame, whether it is plain UTF-8 with commas)`` for a delimited file.
+
+    Spreadsheet programs export in the encoding and with the separator of the
+    computer they run on, so neither is assumed.
+    """
+    import csv
+
+    import pandas as pd
+
+    raw = source.read_bytes()
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+
+    if source.suffix.lower() == ".tsv":
+        separator = "\t"
+    else:
+        try:
+            separator = csv.Sniffer().sniff(text[:65536], delimiters=",;\t|").delimiter
+        except csv.Error:
+            separator = ","
+        if separator not in text.partition("\n")[0]:
+            separator = ","
+
+    frame = pd.read_csv(io.StringIO(text), sep=separator)
+    return frame, encoding == "utf-8-sig" and separator == ","
+
+
+def _read_spreadsheet(source: Path, output_stem: Path):
+    """The first sheet of a spreadsheet.
+
+    The older and the OpenDocument formats are converted first: only the current
+    one is read directly.
+    """
+    import pandas as pd
+
+    if source.suffix.lower() not in (".xls", ".ods"):
+        return pd.read_excel(source)
+
+    converted = Path(f"{output_stem}_converted.xlsx")
+    try:
+        _libreoffice(source, "xlsx", converted.resolve())
+        return pd.read_excel(converted)
+    finally:
+        converted.unlink(missing_ok=True)
 
 
 def tabular(source: Path, output_stem: Path, *, spreadsheet: bool) -> bool:
@@ -364,15 +443,17 @@ def tabular(source: Path, output_stem: Path, *, spreadsheet: bool) -> bool:
     """
     import shutil
 
-    import pandas as pd
-
     try:
         if spreadsheet:
-            frame = pd.read_excel(source)
-            frame.to_csv(f"{output_stem}.csv", index=False, header=True)
+            frame = _read_spreadsheet(source, output_stem)
+            standard = False
         else:
-            frame = pd.read_csv(source)
+            frame, standard = _read_csv(source)
+
+        if standard:
             shutil.copy(source, f"{output_stem}.csv")
+        else:
+            frame.to_csv(f"{output_stem}.csv", index=False, header=True)
 
         frame.head(PREVIEW_ROWS).to_csv(f"{output_stem}_min.csv", index=False, header=True)
     except Exception as exc:
