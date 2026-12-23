@@ -62,8 +62,8 @@ class FakeMongo:
         if collection == "users":
             return list(self.users)
         if collection == "logs":
-            username = (filters or {}).get("user")
-            rows = [r for r in self.logs if r.get("user") == username]
+            username = (filters or {}).get("username")
+            rows = [r for r in self.logs if r.get("username") == username]
             rows.sort(key=lambda r: r.get("date") or datetime.datetime.min, reverse=True)
             return rows[:limit] if limit else rows
         return []
@@ -350,7 +350,7 @@ def test_backfill_populates_counters_and_password_dates_retroactively(mongo):
         {"createdBy": "alice", "status": "temporary", "temporary": True},
     ]
     mongo.logs = [
-        {"user": "alice", "action": "USER_PASSWORD_CHANGE", "date": pwd_log_date},
+        {"username": "alice", "action": "USER_PASSWORD_CHANGE", "date": pwd_log_date},
     ]
 
     result = services.backfill_user_stats_and_password_dates()

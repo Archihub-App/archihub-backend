@@ -14,6 +14,7 @@ import bcrypt
 import pytest
 
 from archihub.api.auth import ldap_auth, rate_limit, services
+from archihub.core.security import passwords
 
 
 @pytest.fixture
@@ -122,7 +123,7 @@ def test_password_is_verified_even_for_unknown_accounts(store, users, monkeypatc
     calls = []
     real_checkpw = bcrypt.checkpw
     monkeypatch.setattr(
-        services.bcrypt, "checkpw", lambda p, h: (calls.append(1), real_checkpw(p, h))[1]
+        passwords.bcrypt, "checkpw", lambda p, h: (calls.append(1), real_checkpw(p, h))[1]
     )
 
     users["user"] = None

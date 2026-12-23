@@ -157,7 +157,11 @@ def resolve_within(root: str | os.PathLike, *parts: str) -> Path:
     has to live somewhere both the read and write paths can use.
     """
     base = Path(root).resolve()
-    candidate = (base / Path(*parts)).resolve()
+    try:
+        candidate = (base / Path(*parts)).resolve()
+    except ValueError:
+        # A NUL byte: no file has such a name.
+        raise UnsupportedFile(_("Invalid file path")) from None
 
     if base != candidate and base not in candidate.parents:
         logger.warning("Refusing a path outside the media root: %r", candidate)

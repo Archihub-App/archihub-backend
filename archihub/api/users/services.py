@@ -21,14 +21,16 @@ declare invalidates the cache (see ``archihub/infra/cache.py``).
 
 from __future__ import annotations
 
-import bcrypt
 import datetime
 import logging
+
+from pymongo.errors import DuplicateKeyError
 
 from archihub.core.clock import as_utc, isoformat_utc, utcnow
 from archihub.core.errors import NotFoundError, RateLimitError
 from archihub.core.i18n import gettext as _
 from archihub.core.pagination import page_number
+from archihub.core.security.passwords import hash_password, verify_password
 from archihub.infra.cache import cached
 
 logger = logging.getLogger(__name__)
@@ -73,14 +75,26 @@ def _is_valid_system_user(username: str) -> bool:
     settings = _mongo().get_record("system", {"name": "active_plugins"})
     plugin_settings = (settings or {}).get("plugins_settings") or {}
     scheduled = (plugin_settings.get("scheduleSystemTasks") or {}).get("schedule_tasks") or []
-    return any(task.get("task") == task_name for task in scheduled)
+    return any(
+        isinstance(task, dict) and task.get("task") == task_name for task in scheduled
+    )
+
+
+#: The session version of an account that does not exist. No token carries it.
+NO_SESSION = -1
 
 
 @cached("users")
 def session_version(username: str) -> int:
-    """The account's session version; a token issued under an older one is revoked."""
+    """The account's session version; a token issued under any other is revoked.
+
+    ``NO_SESSION`` when there is no such account, so deleting one ends its
+    sessions.
+    """
     user = _mongo().get_record("users", {"username": username}, fields={"tokenVersion": 1})
-    value = (user or {}).get("tokenVersion")
+    if not user:
+        return NO_SESSION
+    value = user.get("tokenVersion")
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
@@ -135,7 +149,11 @@ def register_user(
     mongo = _mongo()
 
     username = body.get("username")
-    if isinstance(username, str) and username.lower().startswith(SYSTEM_SCHEDULER_PREFIX):
+    username = username.strip() if isinstance(username, str) else ""
+    if not username:
+        return {"msg": _("You must specify a {field}", field="username")}, 400
+
+    if username.lower().startswith(SYSTEM_SCHEDULER_PREFIX):
         # Reserved for the scheduled-task pseudo-users.
         return {"msg": _("That username is not available")}, 400
 
@@ -149,17 +167,16 @@ def register_user(
         return {"msg": str(exc)}, 400
 
     password = body.get("password") or ""
-    hashed = (
-        bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
-        if password
-        else ""
-    )
+    hashed = hash_password(password) if password else ""
 
     now = utcnow()
     record = {
-        "username": body.get("username"),
+        "username": username,
         "name": body.get("name"),
         "password": hashed,
+        # Its own starting point, so a session of an earlier account with this
+        # name does not open this one.
+        "tokenVersion": int(now.timestamp()),
         "roles": roles,
         "accessRights": rights,
         "loginType": body.get("loginType", "local"),
@@ -169,7 +186,10 @@ def register_user(
         "resources_count": 0,
         "files_count": 0,
     }
-    mongo.insert_record("users", record)
+    try:
+        mongo.insert_record("users", record)
+    except DuplicateKeyError:
+        return {"msg": _("User already exists")}, 400
     logger.info("Created account %s", record["username"])
     _register_log(
         actor,
@@ -490,7 +510,7 @@ def _latest_password_change_date(mongo, username: str):
             mongo.get_all_records(
                 "logs",
                 {
-                    "user": username,
+                    "username": username,
                     "action": {"$in": ["USER_PASSWORD_CHANGE", "user_password_change"]},
                 },
                 limit=1,
@@ -708,10 +728,17 @@ def get_profile(username: str, *, with_stats: bool = False) -> tuple[dict, int]:
 
 def get_requests(username: str) -> tuple[dict, int]:
     """The caller's weekly public-API quota usage."""
-    user = _mongo().get_record("users", {"username": username}, fields={"requests": 1})
+    user = _mongo().get_record(
+        "users", {"username": username}, fields={"requests": 1, "lastRequest": 1}
+    )
     if not user:
         return {"msg": _("User does not exist")}, 400
-    return {"requests": user.get("requests", 0), "limit": MAX_REQUESTS_PER_WEEK}, 200
+
+    last_request = user.get("lastRequest")
+    this_week = isinstance(last_request, datetime.datetime) and _is_date_in_current_week(
+        last_request
+    )
+    return {"requests": user.get("requests", 0) if this_week else 0, "limit": MAX_REQUESTS_PER_WEEK}, 200
 
 
 # ---------------------------------------------------------------------------
@@ -1159,7 +1186,7 @@ def reset_password(body: dict) -> tuple[dict, int]:
     if _password_fingerprint(user.get("password")) != claims["pwd"]:
         return invalid
 
-    hashed = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    hashed = hash_password(password)
     # Conditioned on the password the link was issued for: of two requests
     # racing with the same link, only the first finds it still in place.
     result = mongo.update_record(
@@ -1170,7 +1197,27 @@ def reset_password(body: dict) -> tuple[dict, int]:
     if not getattr(result, "modified_count", 0):
         return invalid
     revoke_sessions(claims["sub"])
+    _register_log(claims["sub"], "user_password_change", {"user": claims["sub"], "fields": []})
+    _revoke_api_keys(claims["sub"])
     return {"msg": _("Password updated")}, 200
+
+
+def _revoke_api_keys(username: str) -> None:
+    """Retire every key of ``username``. A failure is logged, never raised."""
+    from archihub.core.security import api_keys
+
+    try:
+        api_keys.revoke_all(username)
+    except Exception:
+        logger.error("Could not revoke the API keys of an account", exc_info=True)
+
+
+def _is_last_admin(username: str) -> bool:
+    """Whether no other account that can sign in holds the ``admin`` role."""
+    return not _mongo().count(
+        "users",
+        {"roles": "admin", "username": {"$ne": username}, "verified": {"$ne": False}},
+    )
 
 
 def update_user(body: dict, current_user: str) -> tuple[dict, int]:
@@ -1185,21 +1232,39 @@ def update_user(body: dict, current_user: str) -> tuple[dict, int]:
         return {"msg": _("User not found")}, 404
 
     mongo = _mongo()
-    user = mongo.get_record("users", {"_id": object_id}, fields={"username": 1})
+    user = mongo.get_record(
+        "users", {"_id": object_id}, fields={"username": 1, "roles": 1, "accessRights": 1}
+    )
     if not user:
         return {"msg": _("User not found")}, 404
 
     if body.get("username") and user.get("username") != body["username"]:
         return {"msg": _("You cannot change the username")}, 400
 
+    # A field the request does not carry keeps its stored value.
     try:
-        roles = verify_roles_exist(body.get("roles") or [])
-        rights = verify_access_rights_exist(body.get("accessRights") or [])
+        roles = (
+            verify_roles_exist(body["roles"])
+            if body.get("roles") is not None
+            else user.get("roles") or []
+        )
+        rights = (
+            verify_access_rights_exist(body["accessRights"])
+            if body.get("accessRights") is not None
+            else user.get("accessRights") or []
+        )
     except ValueError as exc:
         return {"msg": str(exc)}, 400
 
     if not SYSTEM_ROLES.intersection(roles):
         return {"msg": _("You must have at least one system role")}, 400
+
+    if (
+        "admin" in (user.get("roles") or [])
+        and "admin" not in roles
+        and _is_last_admin(user.get("username"))
+    ):
+        return {"msg": _("The last administrator must keep the admin role")}, 400
 
     update: dict = {"roles": roles, "accessRights": rights}
     if body.get("name") is not None:
@@ -1217,10 +1282,8 @@ def update_user(body: dict, current_user: str) -> tuple[dict, int]:
 def delete_user(body: dict, current_user: str) -> tuple[dict, int]:
     """Delete an account, and revoke everything it could still authenticate with.
 
-    Deleting the user document alone is not enough: API keys live in their own
-    collection and a session JWT stays valid until it expires. The keys are
-    revoked here; session tokens are covered by, which is
-    still open.
+    API keys live in their own collection and are revoked here. Open sessions end
+    with the document, which holds their version - see ``session_version``.
     """
     username = body.get("username")
 
@@ -1228,17 +1291,17 @@ def delete_user(body: dict, current_user: str) -> tuple[dict, int]:
         return {"msg": _("You cannot delete yourself")}, 400
 
     mongo = _mongo()
-    if not mongo.get_record("users", {"username": username}, {"username": 1}):
+    user = mongo.get_record("users", {"username": username}, {"username": 1, "avatar": 1})
+    if not user:
         return {"msg": _("User does not exist")}, 404
 
     mongo.delete_record("users", {"username": username})
+    _revoke_api_keys(username)
 
-    try:
-        from archihub.core.security import api_keys
+    if user.get("avatar"):
+        from archihub.api.users import avatars
 
-        api_keys.revoke_all(username)
-    except Exception:
-        logger.error("Could not revoke API keys for a deleted account", exc_info=True)
+        avatars.remove(user["avatar"])
 
     try:
         mongo.delete_records("user_folders", {"user": username})
@@ -1256,8 +1319,6 @@ def update_me(body: dict, current_user: str) -> tuple[dict, int]:
     endpoint can change the password, so a hijacked session must not be able to
     take over the account outright.
     """
-    import bcrypt as _bcrypt
-
     mongo = _mongo()
     user = mongo.get_record(
         "users",
@@ -1267,9 +1328,7 @@ def update_me(body: dict, current_user: str) -> tuple[dict, int]:
     if not user:
         return {"msg": _("User not found")}, 404
 
-    current_password = body.get("password") or ""
-    stored = (user.get("password") or "").encode("utf-8")
-    if not stored or not _bcrypt.checkpw(current_password.encode("utf-8"), stored):
+    if not verify_password(body.get("password"), user.get("password")):
         return {"msg": _("Incorrect password")}, 400
 
     update: dict = {}
@@ -1309,9 +1368,7 @@ def update_me(body: dict, current_user: str) -> tuple[dict, int]:
         # a client that omits it should not silently skip the password change.
         if confirmation is not None and new_password != confirmation:
             return {"msg": _("Passwords do not match")}, 400
-        update["password"] = _bcrypt.hashpw(
-            new_password.encode("utf-8"), _bcrypt.gensalt()
-        ).decode("utf-8")
+        update["password"] = hash_password(new_password)
         update["passwordChangedAt"] = utcnow()
 
     if not update:
@@ -1332,12 +1389,7 @@ def update_me(body: dict, current_user: str) -> tuple[dict, int]:
     if "password" in update:
         # A password change must not leave previously issued keys usable - that
         # is usually the point of changing it.
-        try:
-            from archihub.core.security import api_keys
-
-            api_keys.revoke_all(current_user)
-        except Exception:
-            logger.error("Could not revoke API keys after a password change", exc_info=True)
+        _revoke_api_keys(current_user)
 
     return {"msg": _("User updated successfully")}, 200
 
@@ -1432,17 +1484,13 @@ def _register_log(user: str, action_key: str, metadata: dict) -> None:
 # surface it to the user immediately.
 
 
-def _verify_current_password(username: str, password: str) -> bool:
-    import bcrypt as _bcrypt
+#: The longest lifetime a key can be asked for.
+MAX_API_KEY_DAYS = 3650
 
+
+def _verify_current_password(username: str, password: str) -> bool:
     user = _mongo().get_record("users", {"username": username}, fields={"password": 1})
-    stored = ((user or {}).get("password") or "").encode("utf-8")
-    if not stored:
-        return False
-    try:
-        return _bcrypt.checkpw((password or "").encode("utf-8"), stored)
-    except (ValueError, TypeError):
-        return False
+    return verify_password(password, (user or {}).get("password"))
 
 
 def issue_api_key(

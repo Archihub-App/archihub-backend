@@ -66,15 +66,21 @@ def create_access_token(
     expires_delta: timedelta = DEFAULT_ACCESS_TOKEN_EXPIRES,
     *,
     fresh: bool = False,
-    version: int = 0,
+    version: int | None = None,
 ) -> str:
     """Mint an access token. Every token expires.
 
     ``version`` is the account's session version when the token was issued
     (claim ``ver``); raising the account's version revokes every earlier token.
+    Read from the account when it is not given.
     """
     if expires_delta is None:
         raise ValueError("An access token must expire")
+
+    if version is None:
+        from archihub.api.users.services import session_version
+
+        version = session_version(identity)
 
     settings = get_settings()
     now = datetime.now(timezone.utc)

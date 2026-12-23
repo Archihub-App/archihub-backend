@@ -84,9 +84,9 @@ def _presented(authorization: str | None) -> str:
     Accepts it with or without the ``Bearer`` prefix, as the external API's
     callers have always sent both.
     """
-    if not authorization:
+    parts = (authorization or "").split()
+    if not parts:
         raise AuthenticationError(_(MSG_NO_TOKEN))
-    parts = authorization.split()
     return parts[1] if len(parts) == 2 else parts[0]
 
 

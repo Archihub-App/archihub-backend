@@ -152,7 +152,7 @@ def get_me(current_user: CurrentUser = Depends(get_current_user)) -> JSONRespons
         **_ROLE_RESPONSES,
     },
 )
-async def set_avatar(
+def set_avatar(
     file: UploadFile = File(..., description="PNG, JPG or WEBP, at most 5 MB"),
     current_user: CurrentUser = Depends(get_current_user),
 ) -> JSONResponse:
@@ -567,11 +567,19 @@ def create_api_key(
     """
     from datetime import timedelta
 
-    expires_in = (
-        timedelta(days=body.duration)
-        if isinstance(body.duration, int) and body.duration
-        else None
-    )
+    expires_in = None
+    if body.duration and not isinstance(body.duration, bool):
+        if not 1 <= body.duration <= services.MAX_API_KEY_DAYS:
+            return json_response(
+                {
+                    "msg": _(
+                        "The duration must be between 1 and {limit} days",
+                        limit=services.MAX_API_KEY_DAYS,
+                    )
+                },
+                400,
+            )
+        expires_in = timedelta(days=body.duration)
     return _respond(
         services.create_named_key(
             current_user.username,

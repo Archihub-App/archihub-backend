@@ -15,7 +15,7 @@ looks like an improvement, so they are stated rather than left to be inferred:
    a bcrypt comparison is performed against a dummy hash. bcrypt is deliberately
    slow, so skipping it for unknown accounts makes those requests measurably
    faster and turns response time into the same enumeration oracle that
-   invariant 1 closes off. See ``_verify_password``.
+   invariant 1 closes off. See ``core/security/passwords.py``.
 """
 
 from __future__ import annotations
@@ -23,20 +23,15 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
-import bcrypt
-
 from archihub.api.auth import ldap_auth, rate_limit
 from archihub.core.i18n import gettext as _
 from archihub.core.security import tokens
+from archihub.core.security.passwords import verify_password
 
 logger = logging.getLogger(__name__)
 
 # Session lifetime. Deliberately longer than the default in settings.
 ACCESS_TOKEN_LIFETIME = timedelta(days=1)
-
-# A real bcrypt hash of a value nobody can supply, compared against when the
-# account does not exist so the work performed is the same either way.
-_DUMMY_HASH = bcrypt.hashpw(b"archihub-nonexistent-account-placeholder", bcrypt.gensalt())
 
 MSG_INVALID = "Invalid username or password"
 MSG_THROTTLED = "Too many login attempts. Please try again in 10 minutes."
@@ -45,24 +40,6 @@ MSG_THROTTLED = "Too many login attempts. Please try again in 10 minutes."
 def _reject() -> tuple[dict, int]:
     """The single rejection response. See invariant 1."""
     return {"msg": _(MSG_INVALID)}, 401
-
-
-def _verify_password(password: str, stored_hash) -> bool:
-    """Constant-work password check. See invariant 2."""
-    if isinstance(stored_hash, str):
-        stored_hash = stored_hash.encode("utf-8")
-    if not stored_hash:
-        # No usable hash (e.g. an LDAP-backed account). Still spend the time.
-        bcrypt.checkpw(password.encode("utf-8"), _DUMMY_HASH)
-        return False
-
-    try:
-        return bcrypt.checkpw(password.encode("utf-8"), stored_hash)
-    except (ValueError, TypeError):
-        # A malformed stored hash must read as "wrong password", not as an error
-        # that distinguishes this account from any other.
-        logger.error("Stored password hash is unusable for an account")
-        return False
 
 
 def archihub_login(username: str, password: str, client_ip: str | None = None) -> tuple[dict, int]:
@@ -98,7 +75,7 @@ def archihub_login(username: str, password: str, client_ip: str | None = None) -
     from archihub.api.users.services import get_user
 
     user = get_user(username)
-    password_ok = _verify_password(password, (user or {}).get("password"))
+    password_ok = verify_password(password, (user or {}).get("password"))
 
     if not user or not password_ok:
         return _reject()

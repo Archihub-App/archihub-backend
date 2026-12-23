@@ -228,7 +228,7 @@ def verify_roles_exist(compare: list) -> list[str]:
 
     for role in compare or []:
         role_id = role.get("id") if isinstance(role, dict) else role
-        if role_id not in known:
+        if not isinstance(role_id, str) or role_id not in known:
             raise ValueError(_("The role {role} does not exist", role=role_id))
         result.append(role_id)
 
@@ -242,7 +242,7 @@ def verify_access_rights_exist(compare: list) -> list[str]:
 
     for right in compare or []:
         right_id = right.get("id") if isinstance(right, dict) else right
-        if right_id not in known:
+        if not isinstance(right_id, str) or right_id not in known:
             raise ValueError(_("The access right {right} does not exist", right=right_id))
         result.append(right_id)
 

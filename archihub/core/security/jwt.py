@@ -86,12 +86,13 @@ MSG_SESSION_REVOKED = "The session has ended; sign in again"
 def _session_is_current(username: str, claims: dict) -> bool:
     """Whether the token was issued under the account's current session version.
 
-    A token without ``ver`` predates the claim and counts as version 0.
+    A token without ``ver`` predates the claim and counts as version 0. An
+    account that does not exist has no version, so nothing matches it.
     """
     from archihub.api.users.services import session_version
 
     issued = claims.get("ver", 0)
-    if not isinstance(issued, int) or isinstance(issued, bool):
+    if not isinstance(issued, int) or isinstance(issued, bool) or issued < 0:
         return False
     return issued == session_version(username)
 

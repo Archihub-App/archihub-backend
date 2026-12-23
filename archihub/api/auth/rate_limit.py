@@ -93,7 +93,9 @@ def _key(scope: str, value: str) -> str:
 def _budgets(username: str, client_ip: str | None) -> list[tuple[str, str, int]]:
     budgets = []
     if username:
-        budgets.append(("account", _key("user", username), MAX_ATTEMPTS_PER_USERNAME))
+        # A directory reads its account names without case, so every spelling of
+        # one spends the same budget.
+        budgets.append(("account", _key("user", username.casefold()), MAX_ATTEMPTS_PER_USERNAME))
     if client_ip:
         budgets.append(("address", _key("ip", client_ip), MAX_ATTEMPTS_PER_IP))
     return budgets

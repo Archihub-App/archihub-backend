@@ -69,7 +69,7 @@ def test_control_authenticate(
     if (
         not x_archihub_test_secret
         or not secret
-        or not hmac.compare_digest(x_archihub_test_secret, secret)
+        or not hmac.compare_digest(x_archihub_test_secret.encode(), secret.encode())
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

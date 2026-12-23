@@ -88,7 +88,7 @@ def path_for(filename: str) -> Path:
     with an extension this directory can serve, and is resolved inside the root
     rather than joined to it.
     """
-    if not filename or "/" in filename or "\\" in filename or filename != Path(filename).name:
+    if not filename or any(c in filename for c in "/\\\0") or filename != Path(filename).name:
         raise UnsupportedFile(_("Invalid file path"))
 
     if filestore.extension_of(filename) not in SERVED_MEDIA_TYPES:
@@ -154,6 +154,14 @@ def _reencode(source: Path, root: Path) -> str:
                 raise UnsupportedFile(_("That image is too large to process"))
 
             keep_alpha = opened.mode in ("RGBA", "LA", "PA") or "transparency" in opened.info
+            try:
+                opened.load()
+            except (OSError, SyntaxError, ValueError):
+                # A truncated or corrupt file: the header reads, the pixels do not.
+                raise UnsupportedFile(
+                    _("Only PNG, JPG and WEBP images are accepted")
+                ) from None
+
             oriented = ImageOps.exif_transpose(opened) or opened
             image = oriented.convert("RGBA" if keep_alpha else "RGB")
             image.thumbnail((AVATAR_PIXELS, AVATAR_PIXELS), Image.Resampling.LANCZOS)
@@ -175,6 +183,8 @@ def _reencode(source: Path, root: Path) -> str:
                 # on the account and served to anyone who asks.
                 filestore.remove_quietly(partial)
                 raise
+    except Image.DecompressionBombError:
+        raise UnsupportedFile(_("That image is too large to process")) from None
     except UnidentifiedImageError:
         raise UnsupportedFile(_("Only PNG, JPG and WEBP images are accepted")) from None
 
