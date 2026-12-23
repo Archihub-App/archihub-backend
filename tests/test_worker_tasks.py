@@ -10,6 +10,8 @@ No infrastructure: Mongo, Elasticsearch and the broker are all stubbed.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from archihub.worker.tasks import geometries, indexing
@@ -166,6 +168,49 @@ def test_a_full_run_prunes_only_after_writing_everything(stubbed):
 
 def test_a_full_run_with_failures_keeps_the_previous_documents(stubbed):
     mongo, client = stubbed(FakeMongo(resources=_resources(3)), FakeSearch(reject={"0001"}))
+
+    indexing.index_resources_task()
+
+    assert client.cleared == []
+
+
+def test_resources_of_a_deleted_type_do_not_stop_the_pruning(stubbed, monkeypatch):
+    """They stay in the recycle bin after their type is gone."""
+    from archihub.api.types import services as types_services
+
+    resolve_type = indexing._TypeCache.for_type
+    rows = _resources(2) + [
+        {"_id": f"900{i}", "post_type": "retirado", "status": "deleted"} for i in range(2)
+    ]
+    mongo, client = stubbed(FakeMongo(resources=rows), FakeSearch())
+    monkeypatch.setattr(indexing._TypeCache, "for_type", resolve_type)
+    monkeypatch.setattr(types_services, "get_by_slug", lambda slug: {"slug": slug})
+    known = SimpleNamespace(
+        get_record=lambda collection, filters, *a, **k: (
+            {"slug": "fondo"} if filters["slug"] == "fondo" else None
+        )
+    )
+    monkeypatch.setattr(types_services, "_mongo", lambda: known)
+
+    indexing.index_resources_task()
+
+    assert [doc_id for doc_id, _ in client.written] == ["0000", "0001"]
+    assert client.cleared == [indexing.RESOURCES_INDEX]
+
+
+def test_a_type_that_could_not_be_read_keeps_the_previous_documents(stubbed, monkeypatch):
+    """Only a type known to be missing is skipped; an unreadable one is a failure."""
+    from archihub.api.types import services as types_services
+
+    resolve_type = indexing._TypeCache.for_type
+    mongo, client = stubbed(FakeMongo(resources=_resources(2)), FakeSearch())
+    monkeypatch.setattr(indexing._TypeCache, "for_type", resolve_type)
+    monkeypatch.setattr(types_services, "get_by_slug", lambda slug: {"slug": slug})
+
+    def unreachable(slug):
+        raise ConnectionError("database unreachable")
+
+    monkeypatch.setattr(types_services, "get_metadata", unreachable)
 
     indexing.index_resources_task()
 

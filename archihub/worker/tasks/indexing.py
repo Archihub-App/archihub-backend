@@ -241,13 +241,25 @@ class _TypeCache:
     def __init__(self) -> None:
         self._fields: dict[str, list[dict]] = {}
         self._is_article: dict[str, bool] = {}
+        self._unknown: set[str] = set()
 
     def for_type(self, slug: str) -> tuple[list[dict], bool]:
+        """The type's fields and whether it is an article.
+
+        Resources outlive their type in the recycle bin. They are skipped, not
+        failed: a failure stops a full run from removing stale documents.
+        """
+        if slug in self._unknown:
+            raise _Skip("content type does not exist")
         if slug not in self._fields:
             from archihub.api.types import services as types_services
 
             post_type = types_services.get_by_slug(slug)
-            metadata = types_services.get_metadata(slug)
+            try:
+                metadata = types_services.get_metadata(slug)
+            except types_services.UnknownPostType as exc:
+                self._unknown.add(slug)
+                raise _Skip("content type does not exist") from exc
             self._fields[slug] = (metadata or {}).get("fields") or []
             self._is_article[slug] = bool((post_type or {}).get("isArticle"))
         return self._fields[slug], self._is_article[slug]

@@ -387,11 +387,15 @@ def get_form_by_slug(slug: str):
         return {"msg": _("Error while processing the request")}, 500
 
 
+class UnknownPostType(RuntimeError):
+    """No content type has the requested slug."""
+
+
 def get_metadata(post_type_slug: str):
     """The resolved metadata form for a type. Raises when the type is unknown."""
     post_type = _mongo().get_record(COLLECTION, {"slug": post_type_slug})
     if not post_type:
-        raise RuntimeError(_("Post type not found"))
+        raise UnknownPostType(_("Post type not found"))
 
     metadata = post_type.get("metadata")
     if isinstance(metadata, str) and metadata != "":
