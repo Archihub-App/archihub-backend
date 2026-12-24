@@ -95,6 +95,27 @@ def test_every_plugin_route_states_a_role_requirement(slug):
 
 
 @pytest.mark.parametrize("slug", PLUGINS)
+def test_an_action_is_offered_only_to_roles_its_route_accepts(slug):
+    plugin = build(slug)
+    accepted = {}
+    for route in plugin.build().routes:
+        if "POST" not in route.methods:
+            continue
+        for dep in route.dependant.dependencies:
+            if getattr(dep.call, "__name__", "") == "_dependency":
+                cells = dict(zip(dep.call.__code__.co_freevars, dep.call.__closure__))
+                if "roles" in cells:
+                    accepted[route.path] = set(cells["roles"].cell_contents)
+
+    for action in plugin.info.get("actions") or []:
+        path = f"/{slug}/{action['endpoint'].strip('/')}"
+        if path not in accepted:
+            continue
+        refused = set(action.get("roles") or []) - accepted[path]
+        assert not refused, f"{action['label']} is offered to {refused}, which {path} refuses"
+
+
+@pytest.mark.parametrize("slug", PLUGINS)
 def test_no_plugin_route_handler_calls_a_role_check_itself(slug):
     """A check inside a handler body has a return value, and a return value can
     be ignored.

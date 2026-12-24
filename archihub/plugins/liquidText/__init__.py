@@ -470,7 +470,7 @@ plugin_info = {
             "placement": "detail_record",
             "record_type": ["audio", "video"],
             "label": "Crear texto líquido",
-            "roles": ["admin", "processing", "editor"],
+            "roles": ["admin", "processing"],
             "endpoint": "bulk",
             "icon": "WaterDrop, Article",
             "extraOpts": [
