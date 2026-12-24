@@ -44,6 +44,9 @@ class FakeMongo:
     def delete_record(self, collection, filters):
         self.deleted.append((collection, filters))
 
+    def delete_records(self, collection, filters):
+        self.deleted.append((collection, filters))
+
     def count(self, collection, filters=None):
         return 0
 
@@ -256,6 +259,31 @@ def test_deleting_an_account_revokes_its_api_keys(mongo, monkeypatch):
 
     assert mongo.deleted
     assert revoked == ["gone@x.test"]
+
+
+def test_deleting_an_account_deletes_what_only_its_owner_could_open(mongo, monkeypatch):
+    """An account registered later with the same name must start empty."""
+    monkeypatch.setattr("archihub.core.security.api_keys.revoke_all", lambda username, scope=None: None)
+    mongo.records["users"] = {"username": "gone@x.test"}
+
+    services.delete_user({"username": "gone@x.test"}, "admin@x.test")
+
+    own = {"user": "gone@x.test"}
+    assert mongo.deleted[:3] == [("snaps", own), ("conversations", own), ("user_folders", own)]
+    assert mongo.deleted[3] == ("users", {"username": "gone@x.test"})
+
+
+def test_an_account_stays_when_its_personal_data_could_not_be_deleted(mongo, monkeypatch):
+    mongo.records["users"] = {"username": "gone@x.test"}
+
+    def fail(collection, filters):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(mongo, "delete_records", fail)
+    with pytest.raises(RuntimeError):
+        services.delete_user({"username": "gone@x.test"}, "admin@x.test")
+
+    assert mongo.deleted == []
 
 
 # ---------------------------------------------------------------------------

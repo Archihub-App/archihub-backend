@@ -1290,8 +1290,17 @@ def update_user(body: dict, current_user: str) -> tuple[dict, int]:
     return {"msg": _("User updated successfully")}, 200
 
 
+#: What only its owner can open, held under their username in ``user``.
+PERSONAL_COLLECTIONS = ("snaps", "conversations", "user_folders")
+
+
 def delete_user(body: dict, current_user: str) -> tuple[dict, int]:
-    """Delete an account, and revoke everything it could still authenticate with.
+    """Delete an account, what only its owner could open, and its credentials.
+
+    Snaps, AI conversations and personal folders are stored by username, so an
+    account registered later with the same name would receive them. They go
+    first: if that fails the account is still there and the deletion can be
+    repeated. Resources, files and the audit log belong to the archive and stay.
 
     API keys live in their own collection and are revoked here. Open sessions end
     with the document, which holds their version - see ``session_version``.
@@ -1306,6 +1315,8 @@ def delete_user(body: dict, current_user: str) -> tuple[dict, int]:
     if not user:
         return {"msg": _("User does not exist")}, 404
 
+    for collection in PERSONAL_COLLECTIONS:
+        mongo.delete_records(collection, {"user": username})
     mongo.delete_record("users", {"username": username})
     _revoke_api_keys(username)
 
@@ -1313,11 +1324,6 @@ def delete_user(body: dict, current_user: str) -> tuple[dict, int]:
         from archihub.api.users import avatars
 
         avatars.remove(user["avatar"])
-
-    try:
-        mongo.delete_records("user_folders", {"user": username})
-    except Exception:
-        logger.error("Could not delete personal folders for a deleted account", exc_info=True)
 
     _register_log(current_user, "user_delete", {"user": username})
     return {"msg": _("User deleted successfully")}, 200
