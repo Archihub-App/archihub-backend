@@ -191,6 +191,18 @@ def _is_internal_host(host: str) -> bool:
     return False
 
 
+def _destination(provider: dict) -> tuple[str, str | None, int | None]:
+    """Scheme, host and port a provider's credentials are sent to."""
+    adapter = DIALECTS.get(provider.get("dialect"))
+    url = provider.get("base_url") or getattr(adapter, "default_base_url", None) or ""
+    try:
+        parts = urlsplit(url)
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+        return parts.scheme, parts.hostname, port
+    except ValueError:
+        return "", None, None
+
+
 def reaches_refused_address(provider: dict) -> bool:
     """Whether calling this provider now would reach an internal address it was
     not allowed to.
@@ -344,8 +356,12 @@ def update(provider_id: str, body: dict, user: str, *, is_admin: bool = False) -
     # did not change it must not re-check or rewrite it.
     stored_url = provider.get("base_url")
     unchanged = (stored_url, _without_credentials(stored_url))
-    if "base_url" in payload and payload["base_url"] in unchanged:
+    if "base_url" in payload and (
+        payload["base_url"] in unchanged or not (payload["base_url"] or stored_url)
+    ):
         del payload["base_url"]
+
+    sent_headers = payload.get("headers")
 
     if isinstance(payload.get("headers"), dict):
         stored_headers = provider.get("headers") or {}
@@ -361,6 +377,19 @@ def update(provider_id: str, body: dict, user: str, *, is_admin: bool = False) -
     message = _invalid_key(body) or _validate(payload, creating=False, allow_internal=is_admin)
     if message:
         return {"msg": message}, 400
+
+    # Stored credentials belong to the server they were entered for. Whoever
+    # points the provider at another one states them again.
+    if _destination({**provider, **payload}) != _destination(provider):
+        if provider.get("key") and "key" not in body:
+            return {"msg": _("Enter the key again: the provider address changed")}, 400
+        reuses_headers = (
+            provider.get("headers")
+            if sent_headers is None
+            else MASKED_HEADER_VALUE in sent_headers.values()
+        )
+        if reuses_headers:
+            return {"msg": _("Enter the headers again: the provider address changed")}, 400
 
     if payload.get("name") and payload["name"] != provider.get("name"):
         clash = _mongo().get_record(COLLECTION, {"name": payload["name"]}, fields={"_id": 1})

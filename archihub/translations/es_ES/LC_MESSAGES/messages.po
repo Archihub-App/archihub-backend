@@ -2671,3 +2671,9 @@ msgstr "El texto de {name} alcanza el límite de la hoja de cálculo y puede est
 
 msgid "{value} is not a list"
 msgstr "{value} no es una lista"
+
+msgid "Enter the key again: the provider address changed"
+msgstr "Escribe de nuevo la clave: cambió la dirección del proveedor"
+
+msgid "Enter the headers again: the provider address changed"
+msgstr "Escribe de nuevo las cabeceras: cambió la dirección del proveedor"

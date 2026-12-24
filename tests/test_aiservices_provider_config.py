@@ -220,3 +220,72 @@ def test_a_provider_field_is_text(mongo, change):
     provider_id = create({"base_url": "https://api.example.test/v1"})[0]["id"]
     assert providers.update(provider_id, change, "u")[1] == 400
     assert create({"base_url": "https://api.example.test/v1", **change})[1] == 400
+
+
+# ---------------------------------------------------------------------------
+# Credentials stay with the server they were entered for
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def with_key(mongo, monkeypatch):
+    monkeypatch.setattr(providers, "encrypt_key", lambda value: f"enc:{value}" if value else None)
+    monkeypatch.setitem(RESOLVES, "other.example.test", PUBLIC)
+    return create({"base_url": "https://api.example.test/v1", "key": "k1"})[0]["id"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"base_url": "https://other.example.test/v1"},
+        {"base_url": "http://api.example.test/v1"},
+        {"base_url": "https://api.example.test:8443/v1"},
+        {"base_url": None},
+    ],
+)
+def test_another_server_needs_the_key_again(mongo, with_key, change):
+    before = dict(stored(mongo, with_key))
+
+    assert providers.update(with_key, change, "u")[1] == 400
+    assert stored(mongo, with_key) == before
+
+    assert providers.update(with_key, {**change, "key": "k2"}, "u")[1] == 200
+    assert stored(mongo, with_key)["key"] == "enc:k2"
+
+
+def test_a_dialect_whose_default_server_differs_needs_the_key_again(mongo, with_key):
+    providers.update(with_key, {"base_url": None, "key": "k1"}, "u")
+
+    assert providers.update(with_key, {"dialect": "anthropic"}, "u")[1] == 400
+
+
+def test_another_path_on_the_same_server_keeps_the_key(mongo, with_key):
+    change = {"base_url": "https://API.example.test:443/v2"}
+
+    assert providers.update(with_key, change, "u")[1] == 200
+    assert stored(mongo, with_key)["key"] == "enc:k1"
+
+
+def test_a_provider_without_credentials_moves_freely(mongo, with_key):
+    providers.update(with_key, {"key": ""}, "u")
+
+    assert providers.update(with_key, {"base_url": "https://other.example.test"}, "u")[1] == 200
+
+
+def test_another_server_needs_the_header_values_again(mongo, with_key):
+    providers.update(with_key, {"key": "", "headers": {"api-key": "secret"}}, "u")
+    move = {"base_url": "https://other.example.test"}
+    masked = {"api-key": providers.MASKED_HEADER_VALUE}
+
+    assert providers.update(with_key, move, "u")[1] == 400
+    assert providers.update(with_key, {**move, "headers": masked}, "u")[1] == 400
+    assert providers.update(with_key, {**move, "headers": {"api-key": "new"}}, "u")[1] == 200
+
+
+def test_a_provider_on_its_default_address_can_be_saved_from_the_form(mongo):
+    provider_id = create({"dialect": "google"})[0]["id"]
+
+    change = {"base_url": "", "default_model": "m"}
+
+    assert providers.update(provider_id, change, "u")[1] == 200
+    assert stored(mongo, provider_id)["default_model"] == "m"
