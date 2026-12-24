@@ -156,3 +156,16 @@ def test_translation_directories_include_core_catalog():
     directories = i18n.translation_directories()
     assert any(d.name == "translations" for d in directories)
     assert all(d.is_dir() for d in directories)
+
+
+def test_a_language_chosen_in_another_process_is_seen_within_a_second(monkeypatch):
+    """Several web processes answer one screen, so they must agree at once."""
+    clock = [100.0]
+    monkeypatch.setattr(i18n.time, "monotonic", lambda: clock[0])
+    _patch_mongo(monkeypatch, {"data": [{"id": i18n.LOCALE_SETTING_ID, "value": "es"}]})
+    assert i18n.get_locale() == "es"
+
+    _patch_mongo(monkeypatch, {"data": [{"id": i18n.LOCALE_SETTING_ID, "value": "en"}]})
+    clock[0] += 1
+
+    assert i18n.get_locale() == "en"

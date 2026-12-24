@@ -35,10 +35,11 @@ SUPPORTED_LOCALES = ("es", "en")
 # instance locale. Confirmed against a live database.
 LOCALE_SETTING_ID = "user_languages"
 
-# How long a resolved locale is reused before Mongo is consulted again: short
-# enough that a language change shows almost at once, long enough to keep the
-# read off the hot path.
-_LOCALE_TTL_SECONDS = 30
+# How long a resolved locale is reused before Mongo is consulted again. Every
+# web process keeps its own copy, so for this long after a change two requests
+# of one screen may be answered in different languages. One second costs each
+# process one small read a second and stays unnoticed.
+_LOCALE_TTL_SECONDS = 1
 
 _locale_cache: tuple[str, float] | None = None
 _translations_cache: dict[tuple[str, tuple[str, ...]], _gettext.NullTranslations] = {}
