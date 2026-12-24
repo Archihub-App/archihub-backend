@@ -304,6 +304,28 @@ def test_the_intermediate_pdf_of_a_document_is_removed(tmp_path, libreoffice, mo
     assert seen == [True] and not (tmp_path / "scratch.pdf").exists()
 
 
+def test_processing_a_pdf_leaves_the_archived_file_as_it_was(tmp_path, monkeypatch):
+    """Its hash was stored when it was archived."""
+    import pypdf
+
+    import archihub.plugins.filesProcessing as plugin
+
+    writer = pypdf.PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    source = tmp_path / "a.pdf"
+    with open(source, "wb") as handle:
+        writer.write(handle)
+        # Rewriting the document would drop this trailing comment.
+        handle.write(b"% scanned by the archive\n")
+    before = source.read_bytes()
+    monkeypatch.setattr(media, "pdf_pages", lambda pdf, root: True)
+
+    entry = plugin._derive("pdf", source, tmp_path / "web" / "a", None, "2026", "a")
+
+    assert entry["type"] == "document"
+    assert source.read_bytes() == before
+
+
 def test_the_pages_are_those_of_this_version_of_the_document(tmp_path, monkeypatch):
     import pdf2image
     from PIL import Image

@@ -1,5 +1,7 @@
 """Deriving web-ready versions of an archived file.
 
+The archived file is only ever read: its stored hash must keep matching it.
+
 One function per media kind. What differs between them (the tool, the arguments,
 the outputs) is data below; the error handling is shared.
 
@@ -288,44 +290,6 @@ def pdf_pages(source: Path, output_root: Path) -> bool:
         raise ProcessingFailed(f"Could not render pages from {source.name}") from exc
 
     return True
-
-
-def strip_active_content(path: Path) -> bool:
-    """Rewrite a PDF without its JavaScript or launch actions.
-
-    Runs before the pages are rendered, and **in place on the archived master**:
-    it modifies the archived file itself, not a copy.
-
-    A failure here is not fatal: a PDF that cannot be rewritten still gets its
-    page images.
-    """
-    try:
-        import pypdf
-
-        reader = pypdf.PdfReader(str(path))
-        writer = pypdf.PdfWriter()
-        for page in reader.pages:
-            writer.add_page(page)
-
-        root = reader.trailer.get("/Root", {})
-        names = root.get("/Names")
-        if names is not None and "/JavaScript" in names:
-            del names["/JavaScript"]
-
-        action = root.get("/OpenAction")
-        if isinstance(action, dict) and action.get("/S") == "/JavaScript":
-            del root["/OpenAction"]
-
-        # Written beside the master and moved into place: writing straight
-        # over the master means a crash mid-write destroys the archived file.
-        scratch = path.with_suffix(path.suffix + ".partial")
-        with open(scratch, "wb") as handle:
-            writer.write(handle)
-        os.replace(scratch, path)
-        return True
-    except Exception:
-        logger.warning("Could not strip active content from %s; continuing", path.name)
-        return False
 
 
 def _libreoffice(source: Path, target: str, destination: Path) -> None:

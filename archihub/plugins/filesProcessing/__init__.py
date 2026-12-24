@@ -207,7 +207,6 @@ def _derive(kind: str, source: Path, output_stem: Path, settings, relative_dir: 
         return entry
 
     if kind == "pdf":
-        media.strip_active_content(source)
         media.pdf_pages(source, output_stem)
         # The viewer reads pages from a DIRECTORY named after the file, without
         # its extension. `stem` removes exactly the extension, even when a
@@ -598,7 +597,7 @@ plugin_info = {
         {
             "placement": "detail_resource",
             "label": "Procesar archivos",
-            "roles": ["admin", "processing", "editor"],
+            "roles": ["admin", "processing"],
             "endpoint": "bulk",
             "icon": "PrecisionManufacturing",
             "extraOpts": [
