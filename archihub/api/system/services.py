@@ -14,6 +14,7 @@ import json
 import logging
 
 from bson import json_util
+from pymongo.errors import DuplicateKeyError
 
 from archihub.core.i18n import gettext as _
 
@@ -70,8 +71,12 @@ def set_system_setting() -> None:
         existing = mongo.get_record(COLLECTION, {"name": setting["name"]})
 
         if not existing:
-            mongo.insert_record(COLLECTION, dict(setting))
-            logger.info("Seeded settings group %s", setting["name"])
+            try:
+                mongo.insert_record(COLLECTION, dict(setting))
+                logger.info("Seeded settings group %s", setting["name"])
+            except DuplicateKeyError:
+                # Every web process seeds at startup: another one was first.
+                pass
             continue
 
         defaults_data = setting.get("data") or []
@@ -725,8 +730,6 @@ def _claim_onboarding() -> bool:
     conditioned on the stale claim's timestamp.
     """
     from datetime import timedelta
-
-    from pymongo.errors import DuplicateKeyError
 
     from archihub.core.clock import utcnow
 

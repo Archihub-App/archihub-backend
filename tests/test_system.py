@@ -947,3 +947,29 @@ def test_plugin_actions_are_offered_by_their_own_roles(monkeypatch):
 
     assert response.status_code == 200
     assert [a["id"] for a in response.json()["actions"]] == ["a"]
+
+
+def test_every_group_is_seeded_when_several_processes_start_at_once(monkeypatch):
+    """The groups another process created first are left as they are."""
+    from pymongo.errors import DuplicateKeyError
+
+    from archihub.api.system.default_settings import settings as defaults
+
+    names = [setting["name"] for setting in defaults]
+    inserted = []
+
+    class Racing:
+        def get_record(self, collection, filters, *args, **kwargs):
+            return None
+
+        def insert_record(self, collection, document):
+            if document["name"] == names[0]:
+                raise DuplicateKeyError("another process was first")
+            inserted.append(document["name"])
+
+    monkeypatch.setattr(services, "_mongo", Racing)
+    monkeypatch.setattr(services, "migrate_authorisation_vocabularies", lambda: None)
+
+    services.set_system_setting()
+
+    assert inserted == names[1:]
