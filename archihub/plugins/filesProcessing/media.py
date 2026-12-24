@@ -22,6 +22,7 @@ import logging
 import os
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,15 @@ LIBREOFFICE_TIMEOUT = 900
 
 #: Rendering every page of one PDF.
 PDF_RENDER_TIMEOUT = 3600
+
+#: Rewriting one PDF whose structure could not be read.
+PDF_REWRITE_TIMEOUT = 900
+
+#: PDF actions that run code, open programs or send data when a document is read.
+ACTIVE_ACTIONS = frozenset({"/JavaScript", "/Launch", "/ImportData", "/SubmitForm"})
+
+#: Entries that only ever hold scripts or attached files.
+ACTIVE_ENTRIES = frozenset({"/JavaScript", "/JS", "/OnInstantiate", "/XFA", "/EmbeddedFiles", "/EF"})
 
 #: One ffmpeg transcode of an archival master. Long recordings take a while at
 #: the derivative sizes below, but not this long.
@@ -290,6 +300,82 @@ def pdf_pages(source: Path, output_root: Path) -> bool:
         raise ProcessingFailed(f"Could not render pages from {source.name}") from exc
 
     return True
+
+
+def safe_pdf(source: Path, destination: Path) -> bool:
+    """Write the version of a PDF that is handed out, when it needs one.
+
+    A document with scripts, launch actions or attached files gets a copy
+    without them at ``destination``; the archived file keeps its bytes. Returns
+    whether there is a copy. One whose structure cannot be read is redrawn page
+    by page, so no document is handed out unchecked.
+    """
+    import pypdf
+
+    destination.unlink(missing_ok=True)
+    scratch = destination.with_name(f"{destination.name}.{uuid.uuid4().hex}.partial")
+    try:
+        try:
+            writer = pypdf.PdfWriter(clone_from=str(source))
+            if not _remove_active_content(writer.root_object):
+                return False
+            # What was unlinked is still in the document until its orphans go.
+            writer.compress_identical_objects(remove_duplicates=False, remove_unreferenced=True)
+            with open(scratch, "wb") as handle:
+                writer.write(handle)
+        except Exception:
+            logger.warning("Could not inspect %s; redrawing it", source.name, exc_info=True)
+            _redraw_pdf(source, scratch)
+        os.replace(scratch, destination)
+        return True
+    finally:
+        scratch.unlink(missing_ok=True)
+
+
+def _remove_active_content(root) -> int:
+    """Delete every active entry reachable from ``root``; returns how many."""
+    from pypdf.generic import ArrayObject, DictionaryObject
+
+    def is_active(value) -> bool:
+        value = value.get_object() if value is not None else None
+        return isinstance(value, DictionaryObject) and value.get("/S") in ACTIVE_ACTIONS
+
+    removed = 0
+    pending, seen = [root], set()
+    while pending:
+        node = pending.pop()
+        node = node.get_object() if node is not None else None
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, DictionaryObject):
+            for key in list(node):
+                if key in ACTIVE_ENTRIES or is_active(node.raw_get(key)):
+                    del node[key]
+                    removed += 1
+            pending.extend(node.raw_get(key) for key in node)
+        elif isinstance(node, ArrayObject):
+            kept = [item for item in list.__iter__(node) if not is_active(item)]
+            if len(kept) != len(node):
+                removed += len(node) - len(kept)
+                node[:] = kept
+            pending.extend(kept)
+    return removed
+
+
+def _redraw_pdf(source: Path, destination: Path) -> None:
+    """The pages of a PDF drawn again into a new one, without anything else."""
+    try:
+        result = subprocess.run(
+            ["pdftocairo", "-pdf", str(source), str(destination)],
+            capture_output=True, timeout=PDF_REWRITE_TIMEOUT, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ProcessingFailed(f"Could not make {source.name} safe to download") from exc
+    if result.returncode != 0 or not destination.is_file():
+        logger.error("pdftocairo failed on %s: %s", source.name,
+                     result.stderr.decode("utf-8", "replace")[:500])
+        raise ProcessingFailed(f"Could not make {source.name} safe to download")
 
 
 def _libreoffice(source: Path, target: str, destination: Path) -> None:

@@ -103,6 +103,11 @@ DOWNLOAD_KINDS = ("original", "small")
 DOWNLOAD_CAPABILITY = "files_download"
 
 
+#: Suffix of the copy of a PDF without scripts or attached files, beside its
+#: derivatives. Written by the processing plugin only for a PDF that needs it.
+SAFE_PDF_SUFFIX = ".pdf"
+
+
 class DownloadRefused(Exception):
     """The download cannot be served, with the status to answer."""
 
@@ -125,6 +130,9 @@ def download_path(record: dict, kind: str):
     ``small`` - except for documents, whose "derivative" is a directory of page
     images rather than a single file, so the master is served for both: there is
     no single-file rendition of a document to hand back.
+
+    A PDF whose master carries active content is served from its safe copy,
+    whichever kind was asked for.
     """
     if kind not in DOWNLOAD_KINDS:
         raise DownloadRefused(_("Unsupported download type"), 400)
@@ -141,6 +149,12 @@ def download_path(record: dict, kind: str):
         if not stored_original:
             raise DownloadRefused(_("Record does not have files"), 404)
         path = filestore.resolve_within(get_settings().original_files_path, stored_original)
+        if path.suffix.lower() == ".pdf" and file_processing.get("path"):
+            safe = filestore.resolve_within(
+                get_settings().web_files_path, file_processing["path"] + SAFE_PDF_SUFFIX
+            )
+            if safe.is_file():
+                path = safe
         return path, _download_name(record, path)
 
     suffix = DERIVATIVE_SUFFIX.get((media_kind, "large" if media_kind == "image" else None))

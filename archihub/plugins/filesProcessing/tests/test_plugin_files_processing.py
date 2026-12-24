@@ -4,6 +4,7 @@ its stored settings."""
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -304,26 +305,114 @@ def test_the_intermediate_pdf_of_a_document_is_removed(tmp_path, libreoffice, mo
     assert seen == [True] and not (tmp_path / "scratch.pdf").exists()
 
 
-def test_processing_a_pdf_leaves_the_archived_file_as_it_was(tmp_path, monkeypatch):
-    """Its hash was stored when it was archived."""
-    import pypdf
+def _pdf(path, *, open_action=None, annotation=None, attachment=False, field_script=False):
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
 
-    import archihub.plugins.filesProcessing as plugin
+    def action(kind):
+        return DictionaryObject({
+            NameObject("/S"): NameObject(kind),
+            NameObject("/JS" if kind == "/JavaScript" else "/F"): TextStringObject("qa-payload"),
+        })
 
-    writer = pypdf.PdfWriter()
-    writer.add_blank_page(width=100, height=100)
-    source = tmp_path / "a.pdf"
-    with open(source, "wb") as handle:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=100, height=100)
+    if open_action:
+        writer.root_object[NameObject("/OpenAction")] = writer._add_object(action(open_action))
+    if annotation:
+        note = DictionaryObject({
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Link"),
+            NameObject("/A"): DictionaryObject({
+                NameObject("/S"): NameObject("/URI"),
+                NameObject("/URI"): TextStringObject("https://example.test/"),
+                NameObject("/Next"): ArrayObject([action(annotation)]),
+            }),
+        })
+        page[NameObject("/Annots")] = ArrayObject([writer._add_object(note)])
+    if field_script:
+        page[NameObject("/AA")] = DictionaryObject({NameObject("/O"): action("/JavaScript")})
+    if attachment:
+        writer.add_attachment("run.exe", b"qa-payload")
+    with open(path, "wb") as handle:
         writer.write(handle)
         # Rewriting the document would drop this trailing comment.
         handle.write(b"% scanned by the archive\n")
+    return path
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"open_action": "/JavaScript"},
+        {"open_action": "/Launch"},
+        {"annotation": "/JavaScript"},
+        {"annotation": "/Launch"},
+        {"field_script": True},
+        {"attachment": True},
+    ],
+)
+def test_the_copy_handed_out_has_no_active_content(tmp_path, content):
+    """The archived file keeps its bytes: its hash was stored when it arrived."""
+    from pypdf import PdfReader
+
+    source = _pdf(tmp_path / "a.pdf", **content)
     before = source.read_bytes()
-    monkeypatch.setattr(media, "pdf_pages", lambda pdf, root: True)
+    copy = tmp_path / "web.pdf"
 
-    entry = plugin._derive("pdf", source, tmp_path / "web" / "a", None, "2026", "a")
+    assert media.safe_pdf(source, copy) is True
 
-    assert entry["type"] == "document"
     assert source.read_bytes() == before
+    reader = PdfReader(str(copy))
+    assert len(reader.pages) == 1
+    assert b"qa-payload" not in copy.read_bytes()
+    assert not media._remove_active_content(reader.trailer["/Root"])
+    if "annotation" in content:
+        link = reader.pages[0]["/Annots"][0].get_object()
+        assert link["/A"]["/URI"] == "https://example.test/"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["a.pdf", "web.pdf"]
+
+
+def test_a_pdf_without_active_content_needs_no_copy(tmp_path):
+    source = _pdf(tmp_path / "a.pdf")
+    copy = tmp_path / "web.pdf"
+    copy.write_bytes(b"from an earlier run")
+
+    assert media.safe_pdf(source, copy) is False
+    assert not copy.exists()
+
+
+def test_a_pdf_that_cannot_be_inspected_is_redrawn_or_refused(tmp_path, monkeypatch):
+    source = tmp_path / "a.pdf"
+    source.write_bytes(b"not a document")
+    copy = tmp_path / "web.pdf"
+    drawn = SimpleNamespace(returncode=0, stderr=b"")
+
+    def redraw(command, **kwargs):
+        assert kwargs["timeout"]
+        Path(command[-1]).write_bytes(b"redrawn")
+        return drawn
+
+    monkeypatch.setattr(media.subprocess, "run", redraw)
+    assert media.safe_pdf(source, copy) is True
+    assert copy.read_bytes() == b"redrawn"
+
+    drawn.returncode = 1
+    with pytest.raises(media.ProcessingFailed):
+        media.safe_pdf(source, copy)
+    assert [path.name for path in tmp_path.iterdir()] == ["a.pdf"]
+
+
+def test_processing_a_pdf_makes_its_safe_copy(tmp_path, monkeypatch):
+    import archihub.plugins.filesProcessing as plugin
+
+    source = _pdf(tmp_path / "a.pdf", open_action="/JavaScript")
+    monkeypatch.setattr(media, "pdf_pages", lambda pdf, root: True)
+    (tmp_path / "web").mkdir()
+
+    plugin._derive("pdf", source, tmp_path / "web" / "a", None, "2026", "a")
+
+    assert (tmp_path / "web" / "a.pdf").is_file()
 
 
 def test_the_pages_are_those_of_this_version_of_the_document(tmp_path, monkeypatch):

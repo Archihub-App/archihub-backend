@@ -207,7 +207,10 @@ def _derive(kind: str, source: Path, output_stem: Path, settings, relative_dir: 
         return entry
 
     if kind == "pdf":
+        from archihub.api.records.media import SAFE_PDF_SUFFIX
+
         media.pdf_pages(source, output_stem)
+        media.safe_pdf(source, Path(f"{output_stem}{SAFE_PDF_SUFFIX}"))
         # The viewer reads pages from a DIRECTORY named after the file, without
         # its extension. `stem` removes exactly the extension, even when a
         # directory in the path contains a dot.
