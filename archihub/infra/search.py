@@ -35,6 +35,7 @@ import logging
 import requests
 from requests.auth import HTTPBasicAuth
 
+from archihub.core.responses import without_nan
 from archihub.core.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -320,7 +321,8 @@ Constructing this performs NO network call and creates NO index. Index
     def index_document(self, suffix: str, doc_id: str, document: dict) -> dict:
         """Write one document, raising if the cluster refused it."""
         return self._expect_ok(
-            self._request("PUT", f"/{self.resolve_index(suffix)}/_doc/{doc_id}", json_body=document),
+            self._request("PUT", f"/{self.resolve_index(suffix)}/_doc/{doc_id}",
+                          json_body=without_nan(document)),
             f"index document {doc_id}",
         )
 
@@ -370,7 +372,7 @@ Constructing this performs NO network call and creates NO index. Index
         lines: list[str] = []
         for doc_id, document in documents:
             lines.append(json.dumps({"index": {"_index": index, "_id": doc_id}}))
-            lines.append(json.dumps(document, default=str))
+            lines.append(json.dumps(without_nan(document), default=str))
         payload = "\n".join(lines) + "\n"
 
         response = self._request(

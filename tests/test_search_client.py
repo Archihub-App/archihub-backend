@@ -300,3 +300,14 @@ def test_a_cluster_that_does_not_answer_is_unavailable(monkeypatch, error):
     with pytest.raises(search_module.SearchUnavailable) as raised:
         search_module.SearchClient().search("resources", {})
     assert "secret" not in str(raised.value)
+
+
+def test_a_number_json_cannot_express_does_not_keep_a_resource_out_of_the_index(client):
+    recorder = wire(client)
+    document = {"title": "Ficha", "total": float("nan"), "parts": [float("inf"), 2.5]}
+
+    client.bulk_index("resources", [("1", document)])
+    client.index_document("resources", "1", document)
+
+    bulk = json.loads(recorder.payloads[0].splitlines()[1])
+    assert bulk == recorder.bodies[1] == {"title": "Ficha", "total": None, "parts": [None, 2.5]}

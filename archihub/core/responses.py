@@ -87,7 +87,7 @@ class ArchiJSONResponse(JSONResponse):
         except ValueError:
             # A stored NaN or infinity has no JSON form; the rest of the
             # document does.
-            return _encode(_without_nan(content))
+            return _encode(without_nan(content))
 
 
 def _encode(content) -> bytes:
@@ -102,16 +102,16 @@ def _encode(content) -> bytes:
     ).encode("utf-8", "replace")
 
 
-def _without_nan(value):
+def without_nan(value):
     """``value`` with every number JSON cannot express replaced by ``None``."""
     import math
 
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, dict):
-        return {key: _without_nan(item) for key, item in value.items()}
+        return {key: without_nan(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_without_nan(item) for item in value]
+        return [without_nan(item) for item in value]
     return value
 
 
