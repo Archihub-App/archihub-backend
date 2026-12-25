@@ -198,6 +198,101 @@ def test_an_explicitly_named_supervisor_pid_is_trusted(signals, monkeypatch):
     assert [pid for pid, _ in signals] == [4242]
 
 
+def test_a_local_supervisor_at_non_pid_1_is_sent_sighup(signals, monkeypatch):
+    """Running start.sh/start_celery.sh locally gives it a PID != 1; it still needs SIGHUP."""
+    import signal as signalmod
+
+    monkeypatch.setenv("ARCHIHUB_RESTART_SIGNAL_PID", "45123")
+    monkeypatch.setattr(
+        runtime_restart,
+        "_process_cmdline",
+        lambda pid: ["/bin/bash", "./start_celery.sh"] if pid == 45123 else ["/sbin/init"],
+    )
+
+    runtime_restart.terminate_runtime()
+
+    assert signals == [(45123, signalmod.SIGHUP)]
+
+
+def test_an_ancestor_supervisor_is_discovered_without_env_var(signals, monkeypatch):
+    import signal as signalmod
+
+    monkeypatch.setattr(runtime_restart, "_find_supervisor_pid", lambda: 9876)
+    monkeypatch.setattr(
+        runtime_restart,
+        "_process_cmdline",
+        lambda pid: ["/bin/bash", "./start.sh"] if pid == 9876 else ["/sbin/init"],
+    )
+
+    runtime_restart.terminate_runtime()
+
+    assert signals == [(9876, signalmod.SIGHUP)]
+
+
+def test_uvicorn_reloader_parent_triggers_reload_instead_of_dying(signals, monkeypatch):
+    touched = []
+    monkeypatch.setattr(runtime_restart, "_find_supervisor_pid", lambda: None)
+    monkeypatch.setattr(runtime_restart.os, "getppid", lambda: 5555)
+    monkeypatch.setattr(
+        runtime_restart,
+        "_process_cmdline",
+        lambda pid: (
+            ["/usr/bin/python", "-m", "uvicorn", "main:app", "--reload"]
+            if pid == 5555
+            else ["/sbin/init"]
+        ),
+    )
+    monkeypatch.setattr(
+        runtime_restart,
+        "_trigger_uvicorn_reload",
+        lambda: touched.append(True) or True,
+    )
+
+    runtime_restart.terminate_runtime()
+
+    assert touched == [True]
+    assert signals == []
+
+
+def test_registered_self_restart_signal_is_used_for_local_terminal_worker(signals, monkeypatch):
+    import os as osmod
+    import signal as signalmod
+
+    monkeypatch.setattr(runtime_restart, "_find_supervisor_pid", lambda: None)
+    monkeypatch.setattr(runtime_restart, "_process_cmdline", lambda pid: ["/sbin/init"])
+    monkeypatch.setattr(runtime_restart, "_self_restart_signal", signalmod.SIGUSR2)
+
+    runtime_restart.terminate_runtime()
+
+    assert signals == [(osmod.getpid(), signalmod.SIGUSR2)]
+
+
+def test_celery_and_uvicorn_restart_argv_handle_module_and_script_modes():
+    assert runtime_restart.restart_argv(
+        "/venv/bin/python",
+        ["/venv/lib/python3.12/site-packages/celery/__main__.py", "--app", "archihub.worker.celery_app", "worker"],
+        "celery",
+    ) == ["/venv/bin/python", "-m", "celery", "--app", "archihub.worker.celery_app", "worker"]
+
+    assert runtime_restart.restart_argv(
+        "/venv/bin/python",
+        ["/venv/bin/celery", "--app", "archihub.worker.celery_app", "worker"],
+        "celery",
+    ) == ["/venv/bin/python", "/venv/bin/celery", "--app", "archihub.worker.celery_app", "worker"]
+
+    assert runtime_restart.restart_argv(
+        "/venv/bin/python",
+        ["/venv/lib/python3.12/site-packages/uvicorn/__main__.py", "main:app", "--port", "5000"],
+        "uvicorn",
+    ) == ["/venv/bin/python", "-m", "uvicorn", "main:app", "--port", "5000"]
+
+    assert runtime_restart.restart_argv(
+        "/venv/bin/python",
+        ["/venv/bin/uvicorn", "main:app", "--port", "5000"],
+        "uvicorn",
+    ) == ["/venv/bin/python", "/venv/bin/uvicorn", "main:app", "--port", "5000"]
+
+
 def test_nothing_here_ever_starts_a_process():
     """A process that stops without a supervisor stays stopped, on purpose.
 

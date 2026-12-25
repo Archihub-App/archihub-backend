@@ -18,11 +18,20 @@ Run with::
 
 from __future__ import annotations
 
+import atexit
 import logging
+import os
+import signal
 import sys
 
 from celery import Celery
-from celery.signals import celeryd_init, task_failure, task_success, worker_process_init
+from celery.signals import (
+    celeryd_init,
+    task_failure,
+    task_success,
+    worker_process_init,
+    worker_ready,
+)
 
 from archihub.core.settings import get_settings
 
@@ -143,6 +152,54 @@ def _init_worker(**_kwargs) -> None:
         logging.getLogger(__name__).exception(
             "Could not start the restart monitor; this worker will need restarting by hand"
         )
+
+
+@worker_ready.connect
+def _install_local_worker_restart_handler(**_kwargs) -> None:
+    """Allow an unsupervised local Celery worker to warm-restart in place.
+
+    In containers ``start_celery.sh`` supervises the worker and restarts it on
+    ``SIGHUP``. When a developer runs ``celery ... worker`` directly in a
+    terminal there is no external supervisor, so ``SIGTERM`` simply exits.
+    Installing a warm-restart handler on ``SIGUSR2`` keeps the worker in the
+    same terminal and PID after a clean shutdown, without interfering with
+    ``SIGHUP`` (closing the terminal) or ``SIGINT`` (Ctrl+C).
+    """
+    if sys.platform in ("win32", "darwin") or not hasattr(signal, "SIGUSR2"):
+        return
+    if os.environ.get("CELERY_RDBSIG"):
+        return
+
+    from archihub.core import runtime_restart
+
+    if runtime_restart.has_external_supervisor():
+        return
+
+    main_pid = os.getpid()
+    restart_cmd = runtime_restart.restart_argv(sys.executable, sys.argv, "celery")
+    restart_registered = {"done": False}
+
+    def _exec_restart() -> None:
+        if os.getpid() != main_pid:
+            return
+        from celery import platforms
+
+        platforms.close_open_fds([sys.__stdin__, sys.__stdout__, sys.__stderr__])
+        os.execv(sys.executable, restart_cmd)
+
+    def _handle_restart_signal(*_args) -> None:
+        if os.getpid() != main_pid:
+            return
+        from celery.platforms import EX_OK
+        from celery.worker import state
+
+        if not restart_registered["done"]:
+            restart_registered["done"] = True
+            atexit.register(_exec_restart)
+        state.should_stop = EX_OK
+
+    signal.signal(signal.SIGUSR2, _handle_restart_signal)
+    runtime_restart.register_self_restart_signal(signal.SIGUSR2)
 
 
 @worker_process_init.connect

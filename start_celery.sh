@@ -2,7 +2,9 @@
 
 set -u
 
-cd /app
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+export ARCHIHUB_RESTART_SIGNAL_PID="$$"
 
 child_pid=""
 restart_requested=0

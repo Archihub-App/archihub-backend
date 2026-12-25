@@ -35,6 +35,7 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import pathlib
 import signal
 import threading
 import time
@@ -54,6 +55,15 @@ RESTART_REASON_ID = "restart_reason"
 #: starts its own rather than inheriting a thread that is not running in it.
 _monitor_pid: int | None = None
 _monitor_lock = threading.Lock()
+
+#: Optional signal registered by a process that handles its own in-place
+#: restart (for example, a Celery worker or single-process uvicorn running
+#: directly in a local terminal with no external supervisor).
+_self_restart_signal: int | None = None
+
+#: Set when ``schedule_local_restart`` is already about to restart this pid, so
+#: the background monitor thread does not trigger a second redundant restart.
+_local_restart_pending_pid: int | None = None
 
 
 def get_restart_poll_interval() -> float:
@@ -85,9 +95,81 @@ def _process_cmdline(pid: int) -> list[str]:
         return []
 
 
+def _parent_pid(pid: int) -> int | None:
+    try:
+        stat = pathlib.Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="ignore")
+        # Field 2 (comm) is wrapped in parentheses and may contain spaces;
+        # splitting from the last ')' puts state at [0] and ppid at [1].
+        fields = stat.rsplit(")", 1)[1].split()
+        ppid = int(fields[1])
+        return ppid if ppid > 0 else None
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def _is_supervisor(cmdline: list[str]) -> bool:
     command_text = " ".join(cmdline)
     return "start.sh" in command_text or "start_celery.sh" in command_text
+
+
+def _is_uvicorn_reloader(cmdline: list[str]) -> bool:
+    if not cmdline:
+        return False
+    command_text = " ".join(cmdline)
+    return "uvicorn" in command_text and "--reload" in cmdline
+
+
+def _find_supervisor_pid(start_pid: int | None = None, max_hops: int = 8) -> int | None:
+    """Walk ancestor processes looking for ``start.sh`` or ``start_celery.sh``."""
+    pid = start_pid if start_pid is not None else os.getpid()
+    seen: set[int] = {pid}
+    for _ in range(max_hops):
+        ppid = _parent_pid(pid)
+        if ppid is None or ppid in seen:
+            return None
+        seen.add(ppid)
+        if _is_supervisor(_process_cmdline(ppid)):
+            return ppid
+        if ppid <= 1:
+            return None
+        pid = ppid
+    return None
+
+
+def has_external_supervisor() -> bool:
+    """Whether an external restart supervisor (container or local script) owns this process."""
+    if "ARCHIHUB_RESTART_SIGNAL_PID" in os.environ:
+        return True
+    target_pid = _restart_target_pid()
+    if target_pid > 0 and target_pid != os.getpid() and _is_supervisor(_process_cmdline(target_pid)):
+        return True
+    return _find_supervisor_pid() is not None
+
+
+def register_self_restart_signal(sig: int | None) -> None:
+    """Register the signal that triggers an in-place restart of this process."""
+    global _self_restart_signal
+    _self_restart_signal = sig
+
+
+def restart_argv(executable: str, argv: list[str], module_name: str) -> list[str]:
+    """Build an ``execv`` argument vector for both ``<cli>`` and ``python -m <module>``."""
+    if argv and os.path.basename(argv[0]) == "__main__.py":
+        return [executable, "-m", module_name, *argv[1:]]
+    return [executable, *argv]
+
+
+def _trigger_uvicorn_reload() -> bool:
+    """Bump this file's mtime so ``uvicorn --reload`` restarts the child cleanly."""
+    target = pathlib.Path(__file__).resolve()
+    try:
+        stat = target.stat()
+        new_mtime = max(time.time(), stat.st_mtime + 1.0)
+        os.utime(target, (stat.st_atime, new_mtime))
+        return True
+    except OSError:
+        logger.debug("Could not touch %s to trigger uvicorn reload", target, exc_info=True)
+        return False
 
 
 def _restart_signal(target_pid: int) -> int:
@@ -100,7 +182,7 @@ def _restart_signal(target_pid: int) -> int:
     if name:
         return getattr(signal, f"SIG{name}", signal.SIGTERM)
 
-    if target_pid == 1 and _is_supervisor(_process_cmdline(target_pid)):
+    if _is_supervisor(_process_cmdline(target_pid)):
         return signal.SIGHUP
     return signal.SIGTERM
 
@@ -190,8 +272,25 @@ def terminate_runtime() -> None:
                     target_pid,
                 )
 
-    logger.warning("Stopping process %s so it can be started again", os.getpid())
-    os.kill(os.getpid(), signal.SIGTERM)
+    if not explicit:
+        ancestor_pid = _find_supervisor_pid()
+        if ancestor_pid is not None and ancestor_pid != os.getpid():
+            try:
+                os.kill(ancestor_pid, _restart_signal(ancestor_pid))
+                return
+            except (PermissionError, ProcessLookupError, OSError):
+                logger.warning(
+                    "Could not signal ancestor supervisor at pid %s; trying local reload",
+                    ancestor_pid,
+                )
+
+        if _is_uvicorn_reloader(_process_cmdline(os.getppid())) and _trigger_uvicorn_reload():
+            logger.warning("Triggered uvicorn --reload to restart process %s", os.getpid())
+            return
+
+    sig = _self_restart_signal or signal.SIGTERM
+    logger.warning("Stopping process %s with signal %s so it can be started again", os.getpid(), sig)
+    os.kill(os.getpid(), sig)
 
 
 def schedule_local_restart(delay: float = 1.0) -> None:
@@ -201,6 +300,8 @@ def schedule_local_restart(delay: float = 1.0) -> None:
     the restart, and the operator would see a dropped connection rather than the
     confirmation that their request was accepted.
     """
+    global _local_restart_pending_pid
+    _local_restart_pending_pid = os.getpid()
 
     def _shutdown() -> None:
         time.sleep(delay)
@@ -245,6 +346,8 @@ def start_runtime_restart_monitor() -> None:
             if baseline is None:
                 baseline = current
             elif current != baseline:
+                if _local_restart_pending_pid == current_pid:
+                    return
                 logger.warning("Restart requested; stopping process %s", current_pid)
                 terminate_runtime()
                 return
