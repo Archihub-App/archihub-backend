@@ -850,10 +850,26 @@ def stream(body: dict, user: str):
     messages, conversation, applied = build_messages(body, user, provider)
     question = body["message"].strip()
     model_options = _model_options(body)
+    existing_conversation_id = str(conversation["_id"]) if conversation.get("_id") else None
+
+    def _emit(payload: dict) -> str:
+        if existing_conversation_id and "conversation_id" not in payload:
+            return _frame({**payload, "conversation_id": existing_conversation_id})
+        return _frame(payload)
 
     def generate():
         parts: list[str] = []
         steps = thinking.ThinkingSteps()
+        steps_finalized = False
+
+        def _finalize_steps():
+            nonlocal steps_finalized
+            if steps_finalized:
+                return
+            steps_finalized = True
+            for event in steps.finalize():
+                yield _emit(event)
+
         try:
             for chunk in chat.stream(provider, messages, model=model, **model_options):
                 # Reasoning first: a step that opens should appear before the
@@ -861,22 +877,22 @@ def stream(body: dict, user: str):
                 reasoning = getattr(chunk, "reasoning", "")
                 if reasoning:
                     for event in steps.consume(reasoning):
-                        yield _frame(event)
+                        yield _emit(event)
 
                 delta = getattr(chunk, "delta", "")
                 if delta:
+                    yield from _finalize_steps()
                     parts.append(delta)
-                    yield _frame({"type": "response", "delta": delta})
+                    yield _emit({"type": "response", "delta": delta})
 
-            for event in steps.finalize():
-                yield _frame(event)
+            yield from _finalize_steps()
         except ai_errors.ProviderError as exc:
             logger.info("Assistant stream failed for %s: %s", user, exc)
-            yield _frame({"type": "error", "error": str(exc), "done": True})
+            yield _emit({"type": "error", "error": str(exc), "done": True})
             return
         except Exception:
             logger.exception("Unexpected failure in the assistant stream for %s", user)
-            yield _frame(
+            yield _emit(
                 {"type": "error", "error": _("An unexpected error occurred"), "done": True}
             )
             return

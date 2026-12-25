@@ -830,6 +830,29 @@ def test_reasoning_is_never_part_of_the_answer(monkeypatch, visible, mongo):
     assert document["messages"][1]["content"] == "The answer."
 
 
+def test_resumed_stream_carries_conversation_id_from_first_event(monkeypatch, visible, mongo):
+    monkeypatch.setattr(
+        "archihub.api.aiservices.conversations.load_own",
+        lambda cid, user: ({"_id": cid, "messages": []}, None),
+    )
+    monkeypatch.setattr(
+        "archihub.api.aiservices.chat.stream",
+        lambda provider, messages, **options: iter([
+            ReasoningChunk(reasoning="Revisando: texto\n"),
+            ReasoningChunk(delta="Hola "),
+            ReasoningChunk(delta="mundo"),
+        ]),
+    )
+    monkeypatch.setattr(
+        "archihub.api.aiservices.providers.load", lambda provider_id: {"_id": provider_id}
+    )
+
+    payloads = _payloads(list(assistant.stream(_body(conversation_id="conv-123"), "someone@test.com")))
+
+    assert all(p.get("conversation_id") == "conv-123" for p in payloads), payloads
+    assert payloads[-1]["type"] == "done"
+
+
 # ---------------------------------------------------------------------------
 # Skills reach the prompt through the assistant, not only in isolation
 # ---------------------------------------------------------------------------
