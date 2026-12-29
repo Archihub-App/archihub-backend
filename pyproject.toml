@@ -108,6 +108,7 @@ dependencies = [
     # requires them, and re-declaring a hard transitive only creates a second
     # place for its range to drift.
     "sentence-transformers>=3.0",   # archihub/infra/vectors.py, imported lazily
+    "onnxruntime>=1.17",            # GOES-19 rain nowcasting inference (CPU, no PyTorch)
 
     # --- i18n ---
     # Babel provides the .po/.mo tooling (compile_translations.sh). The runtime

@@ -38,3 +38,6 @@ agents
 
 # Avoid VSCode settings folder
 .vscode/
+
+# ONNX model binaries are provisioned on deployment servers, never committed
+*.onnx

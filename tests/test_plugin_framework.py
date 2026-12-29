@@ -54,7 +54,16 @@ DELIBERATELY_ANONYMOUS_ROUTES = {
     "/windDataDownloader/latest",
     "/windDataDownloader/stats",
     "/windDataDownloader/closest",
+    "/windDataDownloader/availability",
     "/windDataDownloader/data",
+    "/windDataDownloader/goes/manifest",
+    "/windDataDownloader/goes/frames/{ts}.png",
+    "/windDataDownloader/goes/lightning.bin",
+    "/windDataDownloader/goes/aod/{ts}.png",
+    "/windDataDownloader/goes/fires.bin",
+    "/windDataDownloader/goes/forecast/{ts}.png",
+    "/windDataDownloader/goes/gfs-forecast/{ts}.png",
+    "/windDataDownloader/goes/rain-probability",
     "/CEVbuscador/document-page-image",
     "/CEVbuscador/search",
     "/CEVbuscador/resource",
@@ -85,7 +94,9 @@ def test_every_plugin_route_states_a_role_requirement(slug):
             # Deliberately anonymous.
             continue
         names = {dep.call.__name__ for dep in route.dependant.dependencies if dep.call}
-        assert "_dependency" in names, f"{route.path} declares no role dependency"
+        assert names & {"_dependency", "admin_api_dependency"}, (
+            f"{route.path} declares no role dependency"
+        )
 
 
 @pytest.mark.parametrize("slug", PLUGINS)
