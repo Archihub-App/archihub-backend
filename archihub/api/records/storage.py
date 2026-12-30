@@ -40,7 +40,7 @@ ALLOWED_EXTENSIONS = frozenset({
     "txt", "pdf", "png", "jpg", "jpeg", "jfif", "gif", "webp", "oga", "ogg", "ogv", "tif", "tiff", "heic",
     "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "zip", "rar", "7z", "mp4",
     "mp3", "wav", "avi", "mkv", "flv", "mov", "wmv", "m4a", "mxf", "cr2", "arw", "mts",
-    "nef", "json", "html", "wma", "aac", "flac", "cr3", "nrw", "srf", "dng",
+    "nef", "json", "html", "wma", "aac", "flac", "cr3", "nrw", "srf", "dng", "npz",
 })
 
 STATUS_UPLOADED = "uploaded"
