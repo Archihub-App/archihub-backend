@@ -158,7 +158,7 @@ def build(
     body: dict,
     *,
     statuses: list[str],
-    access_rights: list[str],
+    access_rights: list[str] | None,
     declared_fields: set[str],
     sortable_text_fields: set[str],
     withheld_fields: set[str] = frozenset(),
@@ -189,8 +189,9 @@ def build(
     filters: list[dict] = [
         {"terms": {"post_type.keyword": post_types}},
         {"terms": {"status.keyword": statuses}},
-        {"terms": {"accessRights.keyword": access_rights}},
     ]
+    if access_rights is not None:
+        filters.append({"terms": {"accessRights.keyword": access_rights}})
 
     query: dict = {
         "track_total_hits": True,

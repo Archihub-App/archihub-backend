@@ -271,16 +271,25 @@ def update_folders(snap_id: str, user: str, body: dict) -> tuple[dict, int]:
 
 
 def list_for_user(user: str, body: dict) -> tuple[dict, int]:
-    """One page of a user's snaps of a given kind.
+    """One page of a user's snaps of a given kind, folder, or source resource.
 
     Backs ``POST /users/snaps``.
     """
+    from bson.objectid import ObjectId
+
     snap_type = body.get("type")
     folder_id = body.get("folder_id")
+    resource_id = body.get("resource_id")
+
+    if resource_id is not None and (not isinstance(resource_id, str) or not resource_id.strip()):
+        return {"msg": _('"{field}" must be a text value', field="resource_id")}, 400
+    if folder_id is not None and (not isinstance(folder_id, str) or not folder_id.strip()):
+        return {"msg": _('"{field}" must be a text value', field="folder_id")}, 400
+
     if snap_type is not None:
         if snap_type not in SNAP_TYPES:
             return {"msg": _("Unsupported snap type")}, 400
-    elif not folder_id:
+    elif not folder_id and not resource_id:
         return {"msg": _("Unsupported snap type")}, 400
 
     page = body.get("page") or 0
@@ -295,11 +304,34 @@ def list_for_user(user: str, body: dict) -> tuple[dict, int]:
     elif body.get("unassigned"):
         filters["$or"] = [{"folders": {"$exists": False}}, {"folders": []}]
 
+    mongo = _mongo()
+    if resource_id:
+        record_ids: list[str] = []
+        try:
+            oid = ObjectId(resource_id)
+        except Exception:
+            oid = None
+        if oid is not None:
+            res_doc = mongo.get_record("resources", {"_id": oid}, fields={"filesObj": 1})
+            if res_doc:
+                for f in res_doc.get("filesObj") or []:
+                    fid = f.get("id") if isinstance(f, dict) else f
+                    if fid:
+                        record_ids.append(str(fid))
+        if not record_ids:
+            # Fallback: records linked via parent.id
+            rec_rows = list(
+                mongo.get_all_records("records", {"parent.id": resource_id}, fields={"_id": 1})
+            )
+            record_ids = [str(r["_id"]) for r in rec_rows if r.get("_id")]
+        if not record_ids:
+            return parse_result({"results": [], "total": 0}), 200
+        filters["record_id"] = {"$in": record_ids}
+
     use_all = bool(body.get("all"))
     limit = 0 if use_all else PAGE_SIZE
     skip = 0 if use_all else page * PAGE_SIZE
 
-    mongo = _mongo()
     snaps = list(
         mongo.get_all_records(
             COLLECTION,

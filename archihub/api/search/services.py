@@ -78,12 +78,16 @@ def visible_types(post_types: list[str], user: str | None) -> tuple[list[str], s
     return post_types, None
 
 
-def access_rights_for(user: str | None) -> list[str]:
-    """The access-right values a caller's results may carry."""
+def access_rights_for(user: str | None) -> list[str] | None:
+    """The access-right values a caller's results may carry, or None for unrestricted admins."""
     if user is None:
         return [PUBLIC_RIGHT]
 
     from archihub.api.resources.access import user_access_rights
+    from archihub.api.users.services import has_role
+
+    if has_role(user, "admin"):
+        return None
 
     return [*user_access_rights(user), PUBLIC_RIGHT]
 

@@ -110,7 +110,10 @@ install_python_packages() {
               || "$trimmed" == bzr+* || "$trimmed" == http://* || "$trimmed" == https://* ]]; then
             echo "$trimmed" >> "$deferred"
         else
-            echo "$trimmed" >> "$plain"
+            # Plain PyPI requirements cannot carry `#egg=...` or unspaced `#comments` in modern pip.
+            local plain_req="${trimmed%%#*}"
+            plain_req="${plain_req%"${plain_req##*[![:space:]]}"}"
+            [[ -n "$plain_req" ]] && echo "$plain_req" >> "$plain"
         fi
     done < "$manifest"
 

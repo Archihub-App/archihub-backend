@@ -955,6 +955,8 @@ def get_plugins() -> tuple[dict, int]:
     directories nobody has activated.
     """
     try:
+        from archihub.api.system.i18n import translate_text
+        from archihub.core.i18n import get_locale
         from archihub.plugins.framework.discovery import (
             get_active_plugin_slugs,
             list_installed_plugins,
@@ -962,6 +964,7 @@ def get_plugins() -> tuple[dict, int]:
         )
 
         active = set(get_active_plugin_slugs())
+        loc = get_locale()
 
         # Union rather than the directory alone: a plugin that was deleted from
         # disk while still switched on has to stay visible, or it becomes
@@ -973,8 +976,8 @@ def get_plugins() -> tuple[dict, int]:
             plugins.append(
                 {
                     "slug": slug,
-                    "name": info.get("name", slug),
-                    "description": info.get("description", ""),
+                    "name": translate_text(info.get("name", slug), loc),
+                    "description": translate_text(info.get("description", ""), loc),
                     "version": info.get("version"),
                     "author": info.get("author"),
                     "active": slug in active,

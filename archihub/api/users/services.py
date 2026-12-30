@@ -931,16 +931,14 @@ def get_favorites(username: str, body: dict) -> tuple[dict | list, int]:
         sort = [("name", 1)]
         filters = {"_id": {"$in": object_ids}}
 
-    limit = 0 if body.get("all") else PAGE_SIZE
-    skip = 0 if body.get("all") else page * PAGE_SIZE
     records = list(
         mongo.get_all_records(
-            collection, filters, limit=limit, skip=skip, fields=fields, sort=sort
+            collection, filters, fields=fields, sort=sort
         )
     )
 
     by_id = {str(f.get("id")): f for f in favorites}
-    resolved = []
+    visible_resolved = []
     for record in records:
         if not _may_see_favorite(collection, record, username):
             continue
@@ -955,7 +953,14 @@ def get_favorites(username: str, body: dict) -> tuple[dict | list, int]:
         post_type = record.get("post_type") or fav_entry.get("post_type")
         if post_type is not None:
             record["post_type"] = post_type
-        resolved.append(record)
+        visible_resolved.append(record)
+
+    total = len(visible_resolved)
+    if body.get("all"):
+        resolved = visible_resolved
+    else:
+        start = page * PAGE_SIZE
+        resolved = visible_resolved[start : start + PAGE_SIZE]
 
     return {"total": total, "results": resolved}, 200
 
@@ -1294,11 +1299,17 @@ def update_me(body: dict, current_user: str) -> tuple[dict, int]:
         revoke_sessions(current_user)
 
     # The field names are recorded, never their values: a password hash has no
-    # place in the audit collection, and neither does a phone number.
+    # place in the audit collection, and neither does a phone number or internal
+    # timestamp field.
     _register_log(
         current_user,
         "user_password_change" if "password" in update else "user_profile_update",
-        {"user": current_user, "fields": sorted(field for field in update if field != "password")},
+        {
+            "user": current_user,
+            "fields": sorted(
+                field for field in update if field not in ("password", "passwordChangedAt")
+            ),
+        },
     )
 
     if "password" in update:
@@ -1520,7 +1531,8 @@ def create_named_key(
     if not may_issue_scope(username, scope):
         return {"msg": _("You do not have sufficient permissions")}, ROLE_FAILURE_STATUS
 
-    return issue_api_key(username, password, scope, name=name, expires_in=expires_in)
+    payload, status = issue_api_key(username, password, scope, name=name, expires_in=expires_in)
+    return payload, (201 if status == 200 else status)
 
 
 def list_api_keys(username: str) -> tuple[list, int]:

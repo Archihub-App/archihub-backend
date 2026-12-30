@@ -196,28 +196,25 @@ def _count_resources(parent: str, visible: tuple[str, ...]) -> int:
     Cached against ``resources`` so repeated ``GET /views`` calls do not re-count
     the collection; any write to ``resources`` invalidates the entry.
     """
-    filters: dict = {
-        "status": "published",
-        "$or": [
-            {"accessRights": None},
-            {"accessRights": {"$exists": False}},
-            {"accessRights": ""},
-            {"accessRights": []},
-        ],
-    }
-    if parent:
-        filters["parents.id"] = parent
-    if visible:
-        filters["post_type"] = {"$in": list(visible)}
+    from archihub.api.resources import access
 
-    return _mongo().count(RESOURCES_COLLECTION, filters)
+    clauses: list[dict] = [
+        {"status": "published"},
+        access.access_rights_clause(None),
+    ]
+    if parent:
+        clauses.append({"parents.id": parent})
+    if visible:
+        clauses.append({"post_type": {"$in": list(visible)}})
+
+    return _mongo().count(RESOURCES_COLLECTION, {"$and": clauses})
 
 
 def _records_count(view: dict) -> int:
     """How many published public resources the view covers.
 
     PUBLIC, AND SO COUNTS ONLY WHAT IS PUBLIC: unpublished or restricted
-    resources are excluded.
+    resources are excluded, as are content types reserved to specific roles.
     """
     visible = tuple(
         sorted({slug for slug in (view.get("visible") or []) if isinstance(slug, str) and slug})
@@ -225,6 +222,25 @@ def _records_count(view: dict) -> int:
     parent = view.get("parent") or ""
     if not parent and not visible:
         return 0
+
+    if visible:
+        type_docs = list(
+            _mongo().get_all_records(
+                "post_types",
+                {"slug": {"$in": list(visible)}},
+                fields={"slug": 1, "viewRoles": 1},
+            )
+        )
+        open_visible = tuple(
+            sorted(
+                doc["slug"]
+                for doc in type_docs
+                if doc.get("slug") and not (doc.get("viewRoles") or [])
+            )
+        )
+        if not open_visible:
+            return 0
+        visible = open_visible
 
     return _count_resources(parent, visible)
 
