@@ -137,6 +137,29 @@ SETTINGS_ES_TO_EN: dict[str, str] = {
         "Restarts the system to apply configuration changes."
     ),
     "Reiniciar backend": "Restart backend",
+
+    # Bundled plugins & system fields
+    "Derechos de acceso": "Access rights",
+    "Procesamiento de archivos": "File processing",
+    "Plugin para procesar archivos y generar versiones para consulta en el gestor documental": (
+        "Plugin to process files and generate viewing versions in the document manager"
+    ),
+    "Exportar inventarios": "Export inventories",
+    "Plugin para exportar inventarios de los recursos y del contenido del gestor documental.": (
+        "Plugin to export resource and content inventories from the document manager."
+    ),
+    "Generar texto líquido": "Generate liquid text",
+    "Generar texto líquido a partir de los archivos catalogados en el sistema": (
+        "Generate liquid text from files catalogued in the system"
+    ),
+    "Actualización masiva de recursos": "Bulk resource update",
+    "Plugin para actualizar masivamente los recursos del gestor documental.": (
+        "Plugin to bulk update resources in the document manager."
+    ),
+    "Programador de tareas": "Task scheduler",
+    "Plugin para la gestión de tareas programadas": (
+        "Plugin for managing scheduled tasks"
+    ),
 }
 
 #: Reverse dictionary: English to Spanish.

@@ -149,7 +149,11 @@ def get_by_slug(slug: str) -> tuple[dict, int]:
         if not form:
             return {"msg": _("Form not found")}, 404
 
+        from archihub.api.system.i18n import translate_text
+        from archihub.core.i18n import get_locale
+
         field = dict(ACCESS_RIGHTS_FIELD)
+        field["label"] = translate_text(field["label"], get_locale())
         list_id = _get_access_rights_id()
         if list_id:
             field["list"] = list_id

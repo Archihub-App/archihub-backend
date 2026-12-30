@@ -365,9 +365,12 @@ def get_form_by_slug(slug: str):
                 if field.get("type") == field_type.get("id") and "plugin" in field_type:
                     field["plugin"] = field_type["plugin"]
 
+        from archihub.api.system.i18n import translate_text
+        from archihub.core.i18n import get_locale
+
         access_field = {
             "name": "accessRights",
-            "label": "Derechos de acceso",
+            "label": translate_text("Derechos de acceso", get_locale()),
             "required": True,
             "destiny": "accessRights",
             "options": _get_access_rights().get("options", []),

@@ -206,9 +206,11 @@ def get_all(body: dict, user: str) -> tuple[dict, int]:
 
         # `metadata.firstLevel.title` is in the base projection because the
         # listing renders a title for every row whether or not the caller asked
-        # for a column.
+        # for a column. `parents` is projected only to resolve inherited access
+        # rights and stripped unless the caller explicitly requested it.
+        caller_asked_parents = "parents" in active_columns
         fields = {
-            "accessRights": 1, "filesObj": 1, "ident": 1, "post_type": 1,
+            "accessRights": 1, "parents": 1, "filesObj": 1, "ident": 1, "post_type": 1,
             "createdAt": 1, "metadata.firstLevel.title": 1,
         }
         # Displaying a column widens the projection and nothing else. It must not
@@ -238,6 +240,14 @@ def get_all(body: dict, user: str) -> tuple[dict, int]:
         )
         total = mongo.count(COLLECTION, filters)
 
+        ancestor_ids = access.ancestor_object_ids(resources)
+        ancestor_rights: dict[str, str | None] = {}
+        if ancestor_ids:
+            ancestor_rows = mongo.get_all_records(
+                COLLECTION, {"_id": {"$in": ancestor_ids}}, fields={"accessRights": 1}
+            )
+            ancestor_rights = {str(r["_id"]): r.get("accessRights") for r in ancestor_rows}
+
         for resource in resources:
             resource["id"] = str(resource.pop("_id"))
 
@@ -245,7 +255,10 @@ def get_all(body: dict, user: str) -> tuple[dict, int]:
                 # The listing shows a count, not the file records themselves.
                 resource["files"] = len(resource.pop("filesObj") or [])
 
-            resource["accessRights"] = _access_right_term(resource.get("accessRights"))
+            effective_right = access.inherited_access_right(resource, ancestor_rights)
+            if not caller_asked_parents:
+                resource.pop("parents", None)
+            resource["accessRights"] = _access_right_term(effective_right)
 
             for field_path in fields:
                 _isoformat_in_place(resource, field_path)
@@ -260,6 +273,15 @@ def _access_right_term(access_right):
     """Resolve an access-right id to its display term, or None."""
     if not access_right:
         return None
+    try:
+        from archihub.core.roles import access_rights_document
+
+        doc = access_rights_document() or {}
+        for opt in doc.get("options") or []:
+            if isinstance(opt, dict) and opt.get("id") == access_right:
+                return opt.get("term")
+    except Exception:
+        logger.debug("Could not resolve access right %r from system settings", access_right, exc_info=True)
     try:
         from archihub.api.lists.services import get_option_by_id
 
@@ -294,26 +316,35 @@ def get_by_id(resource_id: str, user: str) -> tuple[dict, int]:
     try:
         from archihub.api.users.services import has_role
 
-        # `updatedAt`/`updatedBy`/`articleBody` are projected out. `articleBody` especially: the detail
-        # screen renders `selectedResource.articleBody &&  ...`, so returning it
-        # here makes an article block appear on a screen that has never shown
-        # one. It has its own route.
+        # `updatedAt`/`updatedBy` are projected out. `articleBody` is inspected
+        # only to compute `hasArticle` and immediately stripped so the detail
+        # response never carries the article body itself.
         resource = _mongo().get_record(
             COLLECTION,
             {"_id": object_id},
-            fields={"updatedAt": 0, "updatedBy": 0, "articleBody": 0},
+            fields={"updatedAt": 0, "updatedBy": 0},
         )
         if not resource:
             return {"msg": _("Resource does not exist")}, 404
+
+        raw_article = resource.pop("articleBody", None)
 
         if not _may_open(user, resource, has_role(user, "admin")):
             logger.info("Denied %s access to resource %s", user, resource_id)
             return {"msg": _("Resource does not exist")}, 404
 
+        has_article = False
+        if isinstance(raw_article, list) and len(raw_article) > 0:
+            pt_slug = resource.get("post_type")
+            if pt_slug:
+                pt_doc = _mongo().get_record("post_types", {"slug": pt_slug}, fields={"isArticle": 1})
+                has_article = bool((pt_doc or {}).get("isArticle"))
+
         # The detail screen renders a resolved `fields` array plus navigation
         # furniture, not the raw document - and the same component renders the
         # public response, so both go through the same describer.
         resource = presentation.describe(resource, user)
+        resource["hasArticle"] = has_article
 
         # `_id` as a plain string, NOT renamed to `id` and NOT run through
         # `parse_result`. Both matter:
